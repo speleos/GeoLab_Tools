@@ -24,8 +24,8 @@ import datetime
 import functools
 import logging
 import os
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, fields
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -40,7 +40,7 @@ from .config import init_whale_templates
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "DetectionParams", "SpectrogramParams", "WhaleResult",
+    "DetectionParams", "SpectrogramParams", "WhaleResult", "as_params",
     "validate_stream", "resolve_template", "process_trace",
     "detect_whale_calls", "format_report", "plot_detections",
     "detect_baleen_whales",
@@ -120,6 +120,26 @@ class WhaleResult:
     detections: list[dict[str, Any]]
     processed: list[dict[str, Any]]
     figure: Figure | None = None
+
+
+def as_params(cls: type, value: Any, name: str = "params") -> Any:
+    """Return ``value`` as an instance of the settings dataclass ``cls``.
+
+    Accepts None (the defaults), an instance of ``cls``, or a mapping of field
+    names, which is how settings arrive from a process-chain step. Unknown names
+    raise a ValueError that lists the valid ones, so a typo is not silently ignored.
+    """
+    if value is None:
+        return cls()
+    if isinstance(value, cls):
+        return value
+    if isinstance(value, Mapping):
+        valid = [f.name for f in fields(cls)]
+        unknown = sorted(set(value) - set(valid))
+        if unknown:
+            raise ValueError(f"Unknown {name} setting(s) {unknown}; valid settings are {valid}")
+        return cls(**value)
+    raise TypeError(f"{name} must be a dict or {cls.__name__}, got {type(value).__name__}")
 
 
 # ---------------------------------------------------------------------------

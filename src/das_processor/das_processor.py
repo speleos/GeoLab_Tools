@@ -12,6 +12,7 @@ import inspect
 import logging
 import os
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,10 @@ from .plotting import PlottingMixin
 from .s3 import get_data_from_S3  # noqa: F401
 from .scaling import check_int32_scaling, INT32_MAX, INT32_SCALES  # noqa: F401
 from .stationxml import station_xml_creation  # noqa: F401
-from .whale import detect_baleen_whales, DetectionParams, SpectrogramParams
+from .whale import (
+    DetectionParams, SpectrogramParams, WhaleResult, as_params, detect_baleen_whales,
+    format_report, resolve_template,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -339,7 +343,8 @@ class DASProcessor(PlottingMixin):
         self.channel_step = []
         self.chIndex = []
 
-        self.whale_figure = None   # last figure drawn by baleen_whale_detector
+        self.whale_figure = None   # last figure drawn by baleen_whale_detector / detect_whales
+        self.whale_result = None   # last WhaleResult from detect_whales
 
         # Set up basic logging configuration with execution timestamp
         _setup_logging(verbose=self.exec_params.get("verbose"))
@@ -1821,3 +1826,117 @@ class DASProcessor(PlottingMixin):
             report=report, plot=plot, save_path=save_path, show=show)
         self.whale_figure = result.figure
         return result.detections
+
+    _WHALE_CSV_COLUMNS = [
+        "channel_idx", "channel_label", "time_s", "datetime", "sample", "corr",
+        "shift_s", "amp_max", "signal_rms", "noise_rms", "snr",
+    ]
+
+    def detect_whales(
+        self, event: str | None = None, suffix: str = "", *,
+        species: str | None = None, template: str | None = None, template_fs: float = 100,
+        detection_mode: str = "auto", channel_idx: int | None = None,
+        detection: Mapping[str, Any] | DetectionParams | None = None,
+        spectrogram: Mapping[str, Any] | SpectrogramParams | None = None,
+        report: bool = True, plot: bool = True, show: bool = False,
+        save_detections: bool = True,
+    ) -> WhaleResult | None:
+        """Process-chain step: detect baleen whale calls in the event's DAS data.
+
+        Use it in an event's ``process_chain``::
+
+            {"operation": "detect_whales",
+             "params": {"species": "fin", "detection_mode": "auto",
+                        "detection": {"band_detect": [15, 25], "thresh": 4.5},
+                        "spectrogram": {"fmax": 40}}}
+
+        The detector works on an ObsPy Stream. If a stream is already loaded (for
+        example by an earlier step) it is used as it is; otherwise the loaded DAS
+        data (``self.dfdas``) is converted with ``dfdas_to_mseed`` first. With
+        neither, the step logs a warning and does nothing.
+
+        Outputs are named per event and per time-lapse window (``suffix`` is supplied
+        by the chain): the figure goes to ``figures_path`` as
+        ``<event>_whale-detections<suffix>.png`` and the detections to ``csv_out_path``
+        as ``<event>_whale-detections<suffix>.csv`` (one row per detection; the
+        file is written even when there are none). The report is logged, not printed,
+        and the figure is not shown unless ``show`` is True.
+
+        Args:
+            event: Event key (supplied by the chain).
+            suffix: Appended to output names (supplied by the chain).
+            species: "blue", "fin", "humpback", "sei" or "minke"; selects the bundled
+                     template for ``template_fs``. Give this or ``template``.
+            template: Path to a template file, instead of ``species``.
+            template_fs: Sampling rate of the template file, in Hz.
+            detection_mode: "auto" (default; the channel with the largest filtered
+                            peak), "single" (needs ``channel_idx``) or "all".
+            channel_idx: Zero-based stream index for "single" mode.
+            detection: DetectionParams settings, as a dict or instance
+                       (band_detect, env_win, thresh, min_dist, search_win_sec,
+                       corr_thresh).
+            spectrogram: SpectrogramParams settings, as a dict or instance
+                         (source, fmin, fmax, nperseg, noverlap, nfft, dr, cmap).
+            report: Log the detection summary.
+            plot: Draw and save the figure.
+            show: Display the figure (blocks until closed); off by default so a
+                  batch run does not stop.
+            save_detections: Write the detections CSV.
+
+        Returns:
+            The WhaleResult (also kept as ``self.whale_result``), or None when
+            there was no data.
+
+        Raises:
+            ValueError: unknown or invalid settings, no template or species, an
+                unknown species or mode. Settings are checked before any data is
+                converted, so a mistake fails fast.
+        """
+        event = event or self.event
+        params = as_params(DetectionParams, detection, "detection")
+        spec = as_params(SpectrogramParams, spectrogram, "spectrogram")
+        template = resolve_template(species, template, template_fs)
+
+        has_stream = self.mseed_stream is not None and len(self.mseed_stream) > 0
+        if not has_stream and getattr(self, "dfdas", None) is None:
+            logger.warning("detect_whales: no data loaded (no Stream and no dfdas); skipping.")
+            return None
+        st = self._resolve_whale_stream(event, None)   # converts dfdas when needed
+
+        event_safe = str(event).replace(" ", "_")
+        save_path = None
+        if plot:
+            figures_path = self.path_params.get("figures_path")
+            if figures_path:
+                os.makedirs(figures_path, exist_ok=True)
+                save_path = os.path.join(figures_path, f"{event_safe}_whale-detections{suffix}.png")
+            else:
+                logger.warning("figures_path is not set; the whale detection figure will not be saved.")
+
+        result = detect_baleen_whales(
+            st, template=template, template_fs=template_fs,
+            detection_mode=detection_mode, channel_idx=channel_idx,
+            params=params, spectrogram=spec,
+            report=False, plot=plot, save_path=save_path, show=show)
+        self.whale_result = result
+        self.whale_figure = result.figure
+
+        logger.info("Whale detection for %s: %d detection(s).", event, len(result.detections))
+        if report:
+            logger.info("Whale detection report:\n%s",
+                        format_report(detection_mode, result.processed, result.detections, params))
+        if save_detections:
+            self._save_whale_detections(result.detections, event_safe, suffix)
+        return result
+
+    def _save_whale_detections(self, detections: list[dict[str, Any]], event_safe: str, suffix: str) -> str | None:
+        """Write the detections to ``csv_out_path``; returns the file path, or None."""
+        csv_dir = self.path_params.get("csv_out_path")
+        if not csv_dir:
+            logger.warning("csv_out_path is not set; the whale detections were not saved.")
+            return None
+        os.makedirs(csv_dir, exist_ok=True)
+        path = os.path.join(csv_dir, f"{event_safe}_whale-detections{suffix}.csv")
+        pd.DataFrame(detections, columns=self._WHALE_CSV_COLUMNS).to_csv(path, index=False)
+        logger.info("Saved %d whale detection(s) to %s", len(detections), path)
+        return path
