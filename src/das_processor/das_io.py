@@ -308,32 +308,26 @@ def _set_sensitivity(
     return sensitivity, unit_out, sensitivities_out, sensitivity_units_out
 
 
-def _fix_meta_back_compability(meta: dict, nSamples: int, nChannels: int):
-    """Fill metadata fields missing from older DAS file versions."""
-    speed_of_light = 2.99792458e8
-    header = meta["header"]
+_SPEED_OF_LIGHT = 2.99792458e8
 
-    if "experiment" not in header and "exp" in header:
-        header["experiment"] = header.pop("exp")
 
-    if "cableSpec" not in meta:
-        meta["cableSpec"] = {
-            "fiberOverLength": 1.0,
-            "refractiveIndex": 1.4677,
-            "zeta": 0.78,
-        }
+def _fill_geometry(meta: dict, header: dict) -> None:
+    """Channel spacing (dx) and gauge length, derived from the demodulation settings."""
+    if "dx" in header and "gaugeLength" in header:
+        return
+    dx_fiber = (
+        meta["demodSpec"]["dTau"]
+        * _SPEED_OF_LIGHT
+        / (2 * meta["cableSpec"]["refractiveIndex"])
+    )
+    if "dx" not in header:
+        header["dx"] = dx_fiber / meta["cableSpec"]["fiberOverLength"]
+    if "gaugeLength" not in header:
+        header["gaugeLength"] = meta["demodSpec"]["nDiffTau"] * dx_fiber
 
-    if "dx" not in header or "gaugeLength" not in header:
-        dx_fiber = (
-            meta["demodSpec"]["dTau"]
-            * speed_of_light
-            / (2 * meta["cableSpec"]["refractiveIndex"])
-        )
-        if "dx" not in header:
-            header["dx"] = dx_fiber / meta["cableSpec"]["fiberOverLength"]
-        if "gaugeLength" not in header:
-            header["gaugeLength"] = meta["demodSpec"]["nDiffTau"] * dx_fiber
 
+def _fill_scaling(header: dict) -> None:
+    """Data scale and spatial unwrapping range (phase-rate data from the dt and gauge length)."""
     if "dataScale" not in header:
         header["dataScale"] = (
             np.pi / 2**29 / header["dt"] / header["gaugeLength"]
@@ -344,64 +338,80 @@ def _fix_meta_back_compability(meta: dict, nSamples: int, nChannels: int):
             8 * np.pi / header["dt"] / header["gaugeLength"]
         )
 
-    if "dimensionRanges" not in header:
-        dimension_ranges = {}
-        dimension_ranges["dimension0"] = {
-            "min": 0,
-            "max": nSamples - 1,
-            "size": nSamples,
-            "unitScale": header["dt"],
-        }
-        try:
-            processing_chain = (
-                meta["processingChain"]
-                if "processingChain" in meta
-                else meta["dimChain"]
-            )
-            step_number = 0
-            while "step-%d" % step_number in processing_chain:
-                step_number += 1
-            columns = processing_chain["step-%d" % (step_number - 1)]["cols"]
-        except (KeyError, TypeError):
-            columns = meta["demodSpec"]
 
-        dimension_ranges["dimension1"] = {
-            "min": columns["roiStart"],
-            "max": columns["roiEnd"],
-            "size": (
-                columns["roiEnd"] - columns["roiStart"] + 1
-            )
-            // columns["roiDec"],
-            "unitScale": header["dx"],
-        }
-        header["dimensionRanges"] = dimension_ranges
-        header.update(
-            dimensionSizes=np.r_[nSamples, nChannels],
-            dimensionNames=["time", "distance"],
-            dimensionUnits=["s", "m"],
-            name="Phase rate per distance",
+def _roi_columns(meta: dict) -> dict:
+    """The channel (column) selection of the last processing step, else of the demodulator."""
+    try:
+        processing_chain = (
+            meta["processingChain"]
+            if "processingChain" in meta
+            else meta["dimChain"]
         )
+        step_number = 0
+        while "step-%d" % step_number in processing_chain:
+            step_number += 1
+        return processing_chain["step-%d" % (step_number - 1)]["cols"]
+    except (KeyError, TypeError):
+        return meta["demodSpec"]
 
-    dimension = header["dimensionRanges"]["dimension1"]
-    if not isinstance(dimension["min"], Iterable):
-        dimension.update({key: np.r_[value] for key, value in dimension.items()})
 
-    if "channels" not in header:
-        roi_channels = []
-        for start, stop, size in zip(
-            dimension["min"], dimension["max"], dimension["size"]
-        ):
-            roi_channels.append(
-                np.arange(start, stop + 1, (stop - start + 1) // size)
-            )
-        header["channels"] = np.sort(np.unique(np.concatenate(roi_channels)))
+def _fill_dimension_ranges(meta: dict, header: dict, nSamples: int, nChannels: int) -> None:
+    """Build the time and distance dimension description that old files lack."""
+    if "dimensionRanges" in header:
+        return
+    dimension_ranges = {}
+    dimension_ranges["dimension0"] = {
+        "min": 0,
+        "max": nSamples - 1,
+        "size": nSamples,
+        "unitScale": header["dt"],
+    }
+    columns = _roi_columns(meta)
 
+    dimension_ranges["dimension1"] = {
+        "min": columns["roiStart"],
+        "max": columns["roiEnd"],
+        "size": (
+            columns["roiEnd"] - columns["roiStart"] + 1
+        )
+        // columns["roiDec"],
+        "unitScale": header["dx"],
+    }
+    header["dimensionRanges"] = dimension_ranges
+    header.update(
+        dimensionSizes=np.r_[nSamples, nChannels],
+        dimensionNames=["time", "distance"],
+        dimensionUnits=["s", "m"],
+        name="Phase rate per distance",
+    )
+
+
+def _fill_channels(header: dict, dimension: dict) -> None:
+    """The channel numbers present in the file, from the distance dimension ranges."""
+    if "channels" in header:
+        return
+    roi_channels = []
+    for start, stop, size in zip(
+        dimension["min"], dimension["max"], dimension["size"]
+    ):
+        roi_channels.append(
+            np.arange(start, stop + 1, (stop - start + 1) // size)
+        )
+    header["channels"] = np.sort(np.unique(np.concatenate(roi_channels)))
+
+
+def _laser_wavelength(meta: dict) -> float:
+    """Laser wavelength from its ITU channel number (51 if the file does not say)."""
     try:
         itu = int(meta["monitoring"]["Laser"]["itu"])
     except (KeyError, TypeError, ValueError):
         itu = 51
-    wavelength = speed_of_light / (190e12 + itu * 1e11)
+    return _SPEED_OF_LIGHT / (190e12 + itu * 1e11)
 
+
+def _normalise_sensitivities(meta: dict, header: dict, wavelength: float) -> None:
+    """Single ``sensitivities`` / ``sensitivityUnits`` arrays, with a default when the
+    file has none (or "NA"), and consistent unit spelling."""
     if "sensitivity" in header:
         header["sensitivities"] = np.atleast_2d(header.pop("sensitivity"))
         header["sensitivityUnits"] = np.atleast_1d(header.pop("sensitivityUnit"))
@@ -425,6 +435,39 @@ def _fix_meta_back_compability(meta: dict, nSamples: int, nChannels: int):
                 sensitivity_unit.replace("·", "*").replace("ε", "strain")
             )
         header["sensitivityUnits"] = np.array(normalized_units)
+
+
+def _fix_meta_back_compability(meta: dict, nSamples: int, nChannels: int):
+    """Fill metadata fields missing from older DAS file versions (in place).
+
+    Older files lack some of: the experiment name, cable parameters, dx and gauge
+    length, data scale, dimension ranges, channel list, sensitivities and sensor
+    type. They are derived from what the file does contain (mainly the
+    demodulation settings and the processing chain), so the rest of the loader can
+    rely on a complete ``meta["header"]``.
+    """
+    header = meta["header"]
+
+    if "experiment" not in header and "exp" in header:
+        header["experiment"] = header.pop("exp")
+
+    if "cableSpec" not in meta:
+        meta["cableSpec"] = {
+            "fiberOverLength": 1.0,
+            "refractiveIndex": 1.4677,
+            "zeta": 0.78,
+        }
+
+    _fill_geometry(meta, header)
+    _fill_scaling(header)
+    _fill_dimension_ranges(meta, header, nSamples, nChannels)
+
+    dimension = header["dimensionRanges"]["dimension1"]
+    if not isinstance(dimension["min"], Iterable):
+        dimension.update({key: np.r_[value] for key, value in dimension.items()})
+
+    _fill_channels(header, dimension)
+    _normalise_sensitivities(meta, header, _laser_wavelength(meta))
 
     if "unit" in header:
         header["unit"] = header["unit"].replace("·", "*").replace("ε", "strain")
@@ -620,27 +663,26 @@ def wrap(x: np.ndarray, wrapStep: float = 2 * np.pi) -> np.ndarray:
     return x
 
 
-def find_DAS_files(
-    experiment_path: str,
-    start: str | datetime.datetime,
-    duration: float | datetime.timedelta,
-    channels: None | slice | list[int] | np.ndarray = None,
-    datatype: str = "dphi",
-    show_header_info: bool = True,
-    load_file_from_start: bool = True,
-) -> tuple[list[str], np.ndarray | None, slice | None]:
-    """Find DAS files overlapping a time interval and select data indexes."""
+def _checkdate(date_string: str) -> str:
+    """The string if it is a YYYYMMDD date; ValueError otherwise."""
+    return datetime.datetime.strptime(date_string, "%Y%m%d").strftime("%Y%m%d")
 
-    def checkdate(date_string):
-        return datetime.datetime.strptime(date_string, "%Y%m%d").strftime("%Y%m%d")
 
+def _find_dates(experiment_path: str, datatype: str) -> tuple[str, list[str], bool, str]:
+    """Locate the date folders of an experiment.
+
+    ``experiment_path`` may be the experiment root (containing YYYYMMDD folders), a
+    date folder, a data-type folder inside one, or a folder of files with no date
+    in the path at all. Returns ``(experiment_root, dates, has_dates, datatype)``;
+    ``datatype`` is taken from the path when it points inside a date folder.
+    """
     exper_path = experiment_path
     dates_in_exp = []
     exppath_has_dates = False
     for date_entry in sorted(os.listdir(exper_path)):
         if os.path.isdir(os.path.join(exper_path, date_entry)):
             try:
-                dates_in_exp.append(checkdate(date_entry))
+                dates_in_exp.append(_checkdate(date_entry))
                 exppath_has_dates = True
             except ValueError:
                 pass
@@ -651,7 +693,7 @@ def find_DAS_files(
         for _ in range(2):
             path, component = os.path.split(path)
             try:
-                dates_in_exp.append(checkdate(component))
+                dates_in_exp.append(_checkdate(component))
                 exppath_has_dates = True
                 exper_path = path
                 if previous_component:
@@ -661,7 +703,15 @@ def find_DAS_files(
                 previous_component = component
         if not dates_in_exp:
             dates_in_exp.append("19000101")
+    return exper_path, dates_in_exp, exppath_has_dates, datatype
 
+
+def _search_interval(
+    start: str | datetime.datetime, duration: float | datetime.timedelta,
+    dates_in_exp: list[str], exppath_has_dates: bool,
+) -> tuple[datetime.datetime, datetime.datetime, datetime.timedelta]:
+    """The search window as ``(start, stop, duration)``. A start given as a time of
+    day only (year 1900) is placed on the first date of the experiment."""
     if isinstance(start, str):
         datetime_start = str2datetime(start)
     else:
@@ -673,8 +723,31 @@ def find_DAS_files(
 
     if not isinstance(duration, datetime.timedelta):
         duration = datetime.timedelta(seconds=duration)
-    datetime_stop = datetime_start + duration
+    return datetime_start, datetime_start + duration, duration
 
+
+def _header_time(filepath: str, datetime_start: datetime.datetime) -> datetime.datetime:
+    """Start time stored in the file header (time of day only for a year-1900 search)."""
+    with DictFile(filepath, "r") as das_file:
+        header_time = datetime.datetime.utcfromtimestamp(
+            float(das_file["header"]["time"][()])
+        )
+    if datetime_start.year == 1900:
+        header_time += datetime.datetime(1900, 1, 1) - datetime.datetime.combine(
+            header_time.date(), datetime.time(0)
+        )
+    return header_time
+
+
+def _files_in_interval(
+    exper_path: str, dates_in_exp: list[str], exppath_has_dates: bool, datatype: str,
+    datetime_start: datetime.datetime, datetime_stop: datetime.datetime,
+) -> tuple[list[str], list[datetime.datetime]]:
+    """Files whose header start time falls in the window, with those times.
+
+    File names (``HHMMSS``) give a cheap first filter (a few seconds of margin);
+    only the candidates are opened to read the exact header time.
+    """
     filepaths = []
     header_times = []
     for date_in_exp in dates_in_exp:
@@ -701,14 +774,7 @@ def find_DAS_files(
                     continue
 
                 filepath = os.path.join(data_directory, filename)
-                with DictFile(filepath, "r") as das_file:
-                    header_time = datetime.datetime.utcfromtimestamp(
-                        float(das_file["header"]["time"][()])
-                    )
-                if datetime_start.year == 1900:
-                    header_time += datetime.datetime(1900, 1, 1) - datetime.datetime.combine(
-                        header_time.date(), datetime.time(0)
-                    )
+                header_time = _header_time(filepath, datetime_start)
                 if (
                     datetime_start - datetime.timedelta(seconds=10)
                     < header_time
@@ -716,6 +782,43 @@ def find_DAS_files(
                 ):
                     filepaths.append(filepath)
                     header_times.append(header_time)
+    return filepaths, header_times
+
+
+def find_DAS_files(
+    experiment_path: str,
+    start: str | datetime.datetime,
+    duration: float | datetime.timedelta,
+    channels: None | slice | list[int] | np.ndarray = None,
+    datatype: str = "dphi",
+    show_header_info: bool = True,
+    load_file_from_start: bool = True,
+) -> tuple[list[str], np.ndarray | None, slice | None]:
+    """Find DAS files overlapping a time interval and select data indexes.
+
+    Args:
+        experiment_path: The experiment root (YYYYMMDD folders inside), a date or
+            data-type folder within it, or a folder of files without dates.
+        start: Window start, as a datetime or a string. A time of day only
+            ("HHMMSS") is taken on the first date of the experiment.
+        duration: Window length, in seconds or as a timedelta.
+        channels: Channel selection passed on to ``get_data_indexes``.
+        datatype: Data-type folder inside each date folder; overridden when
+            ``experiment_path`` already points at one.
+        show_header_info: Passed on to ``get_data_indexes``.
+        load_file_from_start: Read from the start of the first file (True), or
+            from the requested start time inside it (False).
+
+    Returns:
+        ``(filepaths, channel_index, samples)``. When no file overlaps the window,
+        the last two are None and a UserWarning is issued.
+    """
+    exper_path, dates_in_exp, exppath_has_dates, datatype = _find_dates(
+        experiment_path, datatype)
+    datetime_start, datetime_stop, duration = _search_interval(
+        start, duration, dates_in_exp, exppath_has_dates)
+    filepaths, header_times = _files_in_interval(
+        exper_path, dates_in_exp, exppath_has_dates, datatype, datetime_start, datetime_stop)
 
     if filepaths:
         start_time = (
