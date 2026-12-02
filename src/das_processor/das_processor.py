@@ -184,11 +184,16 @@ def _validate_seismic_event_fields(
 ###### Event processing functions ######
 ########################################
 
+# Modes that act on files rather than loading data into the processor
+_NO_LOAD_MODES = ("time_lapse", "s3_download", "delete_data")
+
+
 def _run_event_mode(DAS: DASProcessor, event: str, event_mode: str) -> bool:
     """Run the step selected by the event's ``mode`` and report whether data was loaded.
 
     Modes: "time_lapse" (processed window by window), "s3_download", "delete_data";
-    anything else loads the event's data.
+    anything else loads the event's data. The first three load nothing, so they
+    always return False.
     """
     success = False
     if event_mode == "time_lapse":
@@ -197,7 +202,7 @@ def _run_event_mode(DAS: DASProcessor, event: str, event_mode: str) -> bool:
 
     elif event_mode == "s3_download":
         logger.info(f"Downloading data from S3 for event: {event}")
-        success=get_data_from_S3(
+        downloaded = get_data_from_S3(
             bucket_name=DAS.event_info["s3_bucket"],
             endpoint_url=DAS.event_info["endpoint_url"],
             starttime=UTCDateTime(DAS.event_info.get("start_time")),
@@ -205,9 +210,10 @@ def _run_event_mode(DAS: DASProcessor, event: str, event_mode: str) -> bool:
             local_path=DAS.event_info["DAS_data_path"],
             unsigned=DAS.event_info.get("unsigned", False)
         )
-        if success:
+        if downloaded:
             logger.info(f"S3 download for {event} completed successfully.")
-            success = False
+        else:
+            logger.error(f"S3 download for {event} failed.")
     elif event_mode == "delete_data":
         logger.info(f"Deleting data for event: {event}")
         DAS.delete_event_data(event)
@@ -295,7 +301,7 @@ def process_events(events_to_process: list[str], global_params: dict[str, Any]):
             # 3. Check result
             if success:
                 _run_event_chain(DAS, event)
-            elif event_mode != "time_lapse":
+            elif event_mode not in _NO_LOAD_MODES:
                 logger.error(f"Event processing failed or no data was found for event: {event}")
 
             end_time_event = time.time()
@@ -305,7 +311,7 @@ def process_events(events_to_process: list[str], global_params: dict[str, Any]):
         logger.info(f">>> Execution time: {elapsed_time:.2f} seconds ({elapsed_time/60:.2f} minutes)")
         logger.info("#########################\n")
 
-        if event_mode == "time_lapse" or event_mode == "s3_download" or event_mode == "delete_data":
+        if event_mode in _NO_LOAD_MODES:
             logger.info(f'Processing mode "{event_mode}" does not require data loading.\nNo data is available for further processing.')
         else:
             logger.info(f"Loaded data for {event} was returned.")

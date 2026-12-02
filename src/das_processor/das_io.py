@@ -22,6 +22,11 @@ from ._log import _ensure_console_handler
 logger = logging.getLogger(__name__)
 
 
+def _utc_naive(timestamp: float) -> datetime.datetime:
+    """Unix time as a naive UTC datetime (``datetime.utcfromtimestamp`` is deprecated)."""
+    return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).replace(tzinfo=None)
+
+
 class DictFile(File):
     """Read and write HDF5 files as nested Python dictionaries."""
 
@@ -490,7 +495,7 @@ def get_data_indexes(
         _fix_meta_back_compability(metadata, n_samples, n_channels)
 
     header = metadata["header"]
-    header_time = datetime.datetime.utcfromtimestamp(float(header["time"]))
+    header_time = _utc_naive(float(header["time"]))
     if trange is None:
         samples = slice(None)
     else:
@@ -729,7 +734,7 @@ def _search_interval(
 def _header_time(filepath: str, datetime_start: datetime.datetime) -> datetime.datetime:
     """Start time stored in the file header (time of day only for a year-1900 search)."""
     with DictFile(filepath, "r") as das_file:
-        header_time = datetime.datetime.utcfromtimestamp(
+        header_time = _utc_naive(
             float(das_file["header"]["time"][()])
         )
     if datetime_start.year == 1900:
@@ -985,7 +990,8 @@ def _condition_data(
     data and its unit.
     """
     if (unwr or spikeThr or integrate) and header["dataType"] == 2:
-        unwr, spikeThr, integrate = (False,) * 3
+        # None, not False: the spike filter below runs for anything that is not None
+        unwr, integrate, spikeThr = False, False, None
         warnings.warn(
             "Options unwr, spikeThr or integrate can only be used with "
             "time differentiated phase data",
@@ -1018,7 +1024,7 @@ def _build_dasdataframe(
 ) -> DASDataFrame:
     header = metadata["header"]
     sample_start = 0 if samples.start is None else samples.start
-    time_start = datetime.datetime.utcfromtimestamp(
+    time_start = _utc_naive(
         header["time"] + sample_start * header["dt"]
     )
     n_samples, _ = data.shape
