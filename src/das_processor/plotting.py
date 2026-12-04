@@ -1322,6 +1322,10 @@ class PlottingMixin:
         Returns {phase: [[distance_km, time_s], ...]} for the plotted traces.
         """
         offset_traveltime_arrival = {}
+        logger.debug(f'start time: {event_info["start_time"]}')
+        if self.clock_offset != 0:
+            logger.debug(f'clock offset: {self.clock_offset}')
+
         for tr in st_every_other:
             station_lat = tr.stats.coordinates.latitude
             station_lon = tr.stats.coordinates.longitude
@@ -1334,9 +1338,6 @@ class PlottingMixin:
                 phase_list=self._RECORD_PHASES,
                 ray_param_tol=0.1)
 
-            logger.debug(f'start time: {event_info["start_time"]}')
-            if self.clock_offset != 0:
-                logger.debug(f'clock offset: {self.clock_offset}')
             logger.debug(f'arrival: {arrivals[0]}')
             # The window start is only needed for the P offset here
             pdiff_time = UTCDateTime(event_info.get("start_time")) + arrivals[0].time + datetime.timedelta(seconds=self.clock_offset)

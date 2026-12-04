@@ -55,7 +55,6 @@ def get_travel_times(
     parts = [str(x) for x in (arrivals_p, arrivals_s) if x]
     if parts:
         logger.debug(" ".join(parts))  
-    #logger.debug("%s %s", arrivals_p, arrivals_s)
 
     return arrivals_p, arrivals_s
 
