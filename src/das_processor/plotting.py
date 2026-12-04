@@ -1028,8 +1028,8 @@ class PlottingMixin:
         fig = plt.figure(figsize=figsize)
     
         i91 = TauPyModel(model="iasp91")
-        logging.info("Calculating travel times.")
-        logging.info(f'source_depth: {source_depth}\n'
+        logger.info("Calculating travel times.")
+        logger.info(f'source_depth: {source_depth}\n'
                      f'source latitude: {source_latitude}\n'
                      f'source longitude: {source_longitude}\n'
                      f'latitude: {station_lat}\n'
@@ -1040,7 +1040,7 @@ class PlottingMixin:
             receiver_longitude_in_deg=station_lon, source_latitude_in_deg=source_latitude,
             source_longitude_in_deg=source_longitude,
             phase_list=self._RECORD_PHASES, ray_param_tol=0.1)
-        logging.info(f'Arrivals: {arrivals_p}')
+        logger.info(f'Arrivals: {arrivals_p}')
 
         # Time window: from window_in before the first P to the event duration
         time_delta = event_info["window_in"] + (
@@ -1334,7 +1334,10 @@ class PlottingMixin:
                 phase_list=self._RECORD_PHASES,
                 ray_param_tol=0.1)
 
-            logger.debug("%s %s %s", event_info["start_time"], arrivals[0], self.clock_offset)
+            logger.debug(f'start time: {event_info["start_time"]}')
+            if self.clock_offset != 0:
+                logger.debug(f'clock offset: {self.clock_offset}')
+            logger.debug(f'arrival: {arrivals[0]}')
             # The window start is only needed for the P offset here
             pdiff_time = UTCDateTime(event_info.get("start_time")) + arrivals[0].time + datetime.timedelta(seconds=self.clock_offset)
             start_trim_time = pdiff_time - datetime.timedelta(seconds=event_info.get("window_in"))
