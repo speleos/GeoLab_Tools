@@ -823,7 +823,6 @@ class DASProcessor(PlottingMixin):
         # Logic for Seismic vs Other types
         if einfo.get("type", "").startswith('seismic'):
             self.figsize = (10, 3)
-            # Assuming get_travel_times is an external helper
             arrivals_p, arrivals_s = get_travel_times(
                 event, 
                 self.get_current_params(), # Helper to package params if needed

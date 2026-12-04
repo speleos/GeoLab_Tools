@@ -985,14 +985,14 @@ class PlottingMixin:
         station_coordinates = self.station_coordinates
 
         event_info = self.sources.get(event, {})
-        cable_station = ep["station"]
+        station = ep["station"]
 
         logger.info("Plotting record section.")
         gmt_result = self._run_gmt_map(event, event_info)
 
         filename = f'{pp.get("figures_path")}/{event}_record-section{f"_{suffix}" if suffix else ""}'
 
-        local = self._is_local_event(event_info, cable_station)
+        local = self._is_local_event(event_info, station)
 
         if ep.get("verbose"):
             self._log_gmt_result(gmt_result)
@@ -1006,8 +1006,6 @@ class PlottingMixin:
         land_station = ep.get("land_station")
         station_lat = station_coordinates.get(land_station, {}).get("latitude")
         station_lon = station_coordinates.get(land_station, {}).get("longitude")
-
-        i91 = TauPyModel(model="iasp91")
 
         # Bandpass of the cable data depends on distance
         if local:
@@ -1029,7 +1027,7 @@ class PlottingMixin:
             gs = GridSpec(1, 1)
         fig = plt.figure(figsize=figsize)
 
-        arrivals_p = i91.get_travel_times_geo(
+        arrivals_p = get_travel_times_geo(
             source_depth_in_km=source_depth, receiver_latitude_in_deg=station_lat,
             receiver_longitude_in_deg=station_lon, source_latitude_in_deg=source_latitude,
             source_longitude_in_deg=source_longitude,

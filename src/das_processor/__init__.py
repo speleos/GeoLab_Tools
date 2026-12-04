@@ -53,6 +53,7 @@ _EXPORTS = {
     ),
     ".coords": (
         "get_travel_times",
+        "get_travel_times_geo",
         "get_coordinates",
         "get_azimuth_dip",
         "encode_station_name",
