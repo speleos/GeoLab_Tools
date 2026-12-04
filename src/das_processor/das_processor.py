@@ -408,24 +408,6 @@ class DASProcessor(PlottingMixin):
                                   "decimation_steps": self.get_decimation_steps()},
         }
 
-    def _record_decimation(self, domain, factor, input_rate, b, a):
-        """domain: 'dfdas' (applied to self.dfdas) or 'stream' (applied to self.mseed_stream)."""
-        self.stationxml_params["decimation_steps"].append({
-            "domain": domain,
-            "factor": int(factor),
-            "input_sampling_rate": float(input_rate),
-            "b": np.asarray(b),
-            "a": np.asarray(a),
-        })
-    
-    def _reset_decimation_history(self, domain=None):
-        """Drop recorded steps for one domain, or all of them if domain is None."""
-        steps = self.stationxml_params["decimation_steps"]
-        if domain is None:
-            steps.clear()
-        else:
-            steps[:] = [s for s in steps if s["domain"] != domain]
-    
     @contextmanager
     def temporary_event_paths(self, event_name):
         """
