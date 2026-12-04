@@ -1028,6 +1028,13 @@ class PlottingMixin:
         fig = plt.figure(figsize=figsize)
     
         i91 = TauPyModel(model="iasp91")
+        logging.info("Calculating travel times.")
+        logging.info(f'source_depth: {source_depth}'
+                     f'source latitude: {source_latitude}'
+                     f'source longitude: {source_longitude}'
+                     f'latitude: {station_lat}'
+                     f'longitude: {station_lon}'
+                     f'phase: {self._RECORD_PHASES}')
         arrivals_p = i91.get_travel_times_geo(
             source_depth_in_km=source_depth, receiver_latitude_in_deg=station_lat,
             receiver_longitude_in_deg=station_lon, source_latitude_in_deg=source_latitude,
