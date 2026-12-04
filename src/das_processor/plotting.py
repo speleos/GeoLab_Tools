@@ -1062,14 +1062,14 @@ class PlottingMixin:
             ylim = self._condition_land_station(st_event, fp)
             ylim_stack = self._add_das_stacks(st_event, st_every_other)
 
-            ax1 = None
-            if len(st_event) > 0:
-                ax1, ax2, panel_names = self._draw_trace_panels(
-                    fig, gs, st_event, date_format, time_delta, ylim, ylim_stack)
-                filename += panel_names
-                if ylim_stack is not None and (ylim is None or not ep.get("plot_land_station")):
-                    ylim = ylim_stack
-                self._label_phases_on_panel(ax2[0], arrivals_p, event, time_delta, local, ylim)
+                ax1 = None
+                if len(st_event) > 0:
+                    ax1, ax2, panel_names = self._draw_trace_panels(
+                        fig, gs, st_event, date_format, time_delta, ylim, ylim_stack)
+                    filename += panel_names
+                    if ylim_stack is not None and (ylim is None or not ep.get("plot_land_station")):
+                        ylim = ylim_stack
+                    self._label_phases_on_panel(ax2[0], arrivals_p, event, time_delta, local, ylim)
 
             # Main panel: the cable section with phase curves
             ax0 = fig.add_subplot(gs[0])
