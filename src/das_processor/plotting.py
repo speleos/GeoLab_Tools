@@ -1056,6 +1056,11 @@ class PlottingMixin:
         st_every_other = self._decimate_for_section(st, local)
 
         # Side panels: land station and/or cable stacks
+
+        st_event = []
+        ylim = None
+        ylim_stack = None
+
         if ep.get("plot_land_station"):
             st_event = self._load_land_station(
             event, land_station, start_trim_time, end_trim_time)
