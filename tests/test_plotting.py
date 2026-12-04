@@ -1,0 +1,512 @@
+"""Plot helpers (pure numeric code) and the record-section / seismic-section methods, run
+against recording stand-ins for matplotlib, TauP and ObsPy."""
+import datetime as dt
+import os
+import tempfile
+import unittest
+
+import numpy as np
+import pandas as pd
+
+from _support import LogCapture, package, patched
+from fakes import (Arrival, Call, FakeStream, FakeTrace, FakeUTC, Rec, RecPlt, Recorder, das_frame,
+                   recording_line_collection)
+
+pkg = package()
+pl = pkg.plotting
+
+
+# ---------------------------------------------------------------------------
+# Numeric helpers
+# ---------------------------------------------------------------------------
+class SectionData(unittest.TestCase):
+    def setUp(self):
+        patcher = patched(pl, UTCDateTime=FakeUTC)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_window_unpacks_the_dataframe(self):
+        frame = das_frame(n_ch=4, n_s=20, dt_s=0.01, dx=100.0, first_channel=300)
+        window = pl._section_window(frame, dx_default=1.0)
+        self.assertEqual(window.data.shape, (20, 4))
+        self.assertAlmostEqual(window.fs, 100.0)
+        np.testing.assert_allclose(window.absolute_offsets_km, [30.0, 30.1, 30.2, 30.3])
+        np.testing.assert_allclose(window.time_axis, np.arange(20) * 0.01)
+        self.assertEqual(window.dx_native, 100.0)
+
+    def test_a_default_spacing_is_used_when_the_metadata_has_none(self):
+        frame = das_frame(n_ch=3, first_channel=1000)
+        del frame.meta["dx"]
+        window = pl._section_window(frame, dx_default=2.0)
+        np.testing.assert_allclose(window.absolute_offsets_km, [2.0, 2.002, 2.004])
+
+    def test_cropping_keeps_the_inclusive_range(self):
+        data = np.arange(12.0).reshape(3, 4)
+        offsets = np.array([1.0, 2.0, 3.0, 4.0])
+        sub, kept = pl._crop_offsets(data, offsets, 2.0, 3.0)
+        np.testing.assert_array_equal(kept, [2.0, 3.0])
+        np.testing.assert_array_equal(sub, data[:, 1:3])
+        rows, time = pl._crop_time(data, np.array([0.0, 1.0, 2.0]), 1.0)
+        self.assertEqual(rows.shape, (2, 4))
+        np.testing.assert_array_equal(time, [0.0, 1.0])
+
+
+class Bandpass(unittest.TestCase):
+    def test_passes_the_band_and_rejects_the_rest_without_delay(self):
+        fs, n = 100.0, 4000
+        t = np.arange(n) / fs
+        tones = {freq: np.sin(2 * np.pi * freq * t) for freq in (0.05, 5.0, 40.0)}
+        data = np.column_stack([tones[0.05], tones[5.0], tones[40.0]])
+        out = pl._bandpass_columns(data, fs)
+        core = slice(500, -500)
+        self.assertEqual(out.shape, data.shape)
+        np.testing.assert_allclose(out[core, 1], tones[5.0][core], atol=0.05)      # in band: unchanged
+        self.assertLess(np.abs(out[core, 0]).max(), 0.05)                          # below 0.5 Hz
+        self.assertLess(np.abs(out[core, 2]).max(), 0.05)                          # above 20 Hz
+
+
+class TracePicking(unittest.TestCase):
+    def test_nearest_channel_to_each_grid_point_used_once(self):
+        offsets = np.arange(30.0, 31.0, 0.1)
+        indices, picked = pl._pick_traces(offsets, 30.0, 31.0, 0.25)
+        self.assertEqual(len(indices), len(set(indices)))
+        for target, found in zip(np.arange(30.0, 31.0, 0.25), picked):
+            self.assertLessEqual(abs(found - target), 0.05 + 1e-9)
+
+    def test_a_grid_finer_than_the_channels_does_not_repeat_channels(self):
+        offsets = np.array([1.0, 2.0, 3.0])
+        indices, picked = pl._pick_traces(offsets, 1.0, 3.0, 0.1)      # 20 grid points, 3 channels
+        self.assertEqual([int(i) for i in indices], [0, 1, 2])
+        np.testing.assert_array_equal(picked, [1.0, 2.0, 3.0])
+
+
+class WiggleSegments(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(0)
+        self.fs, self.n = 100.0, 1000
+        self.time = np.arange(self.n) / self.fs
+        self.data = rng.normal(0, 1, (self.n, 4)) * np.array([1, 5, 0.2, 1])
+        self.offsets = np.array([30.0, 30.1, 30.2, 30.3])
+
+    def segments(self, data=None, **kw):
+        args = dict(max_deflection_km=0.04, use_agc=False, agc_window_s=2.0, agc_clip=4.0)
+        args.update(kw)
+        return pl._wiggle_segments(self.data if data is None else data, self.offsets, self.time, self.fs, **args)
+
+    def test_shape_time_axis_and_deflection_bounds(self):
+        for use_agc in (False, True):
+            with self.subTest(use_agc=use_agc):
+                seg = self.segments(use_agc=use_agc)
+                self.assertEqual(seg.shape, (4, self.n, 2))
+                np.testing.assert_array_equal(seg[0, :, 1], self.time)
+                deflection = seg[:, :, 0] - self.offsets[:, None]
+                self.assertLessEqual(np.abs(deflection).max(), 0.04 + 1e-12)
+
+    def test_the_first_and_last_half_second_are_flat(self):
+        seg = self.segments()
+        edge = int(0.5 * self.fs)
+        np.testing.assert_allclose(seg[:, :edge, 0], np.repeat(self.offsets[:, None], edge, axis=1))
+        np.testing.assert_allclose(seg[:, -edge:, 0], np.repeat(self.offsets[:, None], edge, axis=1))
+
+    def test_without_agc_all_traces_use_the_same_scale(self):
+        seg = self.segments()
+        peaks = np.abs(seg[:, :, 0] - self.offsets[:, None]).max(axis=1)
+        self.assertLess(peaks.max() / peaks.min(), 1.5)       # a 25x amplitude spread is evened out
+
+    def test_a_flat_trace_is_skipped_without_agc_and_kept_with_it(self):
+        flat = self.data.copy()
+        flat[:, 2] = 0.0
+        self.assertEqual(len(self.segments(flat, use_agc=False)), 3)
+        self.assertEqual(len(self.segments(flat, use_agc=True)), 4)
+
+    def test_agc_limits_amplitude_by_the_clip(self):
+        spike = self.data.copy()
+        spike[500, :] = 1e6
+        seg = self.segments(spike, use_agc=True, agc_clip=3.0)
+        self.assertLessEqual(np.abs(seg[:, :, 0] - self.offsets[:, None]).max(), 0.04 + 1e-12)
+
+    def test_enhanced_segments_centre_each_trace_on_its_offset(self):
+        seg = pl._enhanced_segments(self.data, self.offsets, self.time, max_deflection=0.3)
+        self.assertEqual(seg.shape, (4, self.n, 2))
+        deflection = seg[:, :, 0] - self.offsets[:, None]
+        np.testing.assert_allclose(np.median(deflection, axis=1), 0.0, atol=1e-9)
+
+
+class Agc(unittest.TestCase):
+    def test_quiet_stretches_are_lifted_in_place_by_a_limited_amount(self):
+        """The boost is capped (the floor is 10% of the median level), so 100x becomes ~10x."""
+        rng = np.random.default_rng(1)
+        data = rng.normal(0, 1, (4000, 3))
+        data[:1500] *= 0.01
+        original = data.copy()
+        pl._agc_normalise(data, fs=100.0)
+        self.assertLessEqual(np.abs(data).max(), 3.0)
+        self.assertFalse(np.allclose(data, original))
+        quiet, loud = data[200:1200].std(), data[2500:3800].std()
+        before = original[2500:3800].std() / original[200:1200].std()
+        self.assertGreater(before, 90)
+        self.assertLess(loud / quiet, 15.0)                   # lifted ...
+        self.assertGreater(loud / quiet, 5.0)                 # ... but not all the way
+
+
+# ---------------------------------------------------------------------------
+# Record section and seismic sections
+# ---------------------------------------------------------------------------
+class PlotCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.rec = Recorder()
+        self.travel = dict(p=[Arrival("p", 25.0)], s=[Arrival("s", 42.0)], raises=False)
+        self.distance = 50000
+        rec = self.rec
+        owner = self
+
+        class PlotStream(FakeStream):
+            def _c(self, name, *a, **k):
+                rec.calls.append(Call(f"stream.{name}", (len(self),) + a, k))
+
+            def filter(self, *a, **k):
+                self._c("filter", *a, **k)
+                return self
+
+            def copy(self):
+                self._c("copy")
+                return PlotStream(list(self))
+
+            def plot(self, *a, **k):
+                self._c("plot", *a, **k)
+
+            def trim(self, *a, **k):
+                self._c("trim", *a, **k)
+
+            def detrend(self, *a, **k):
+                self._c("detrend")
+
+            def taper(self, *a, **k):
+                self._c("taper")
+
+            def stack(self):
+                self._c("stack")
+                return PlotStream([_trace("STK", "stk", distance=1.0)])
+
+            def select(self, channel=None, station=None):
+                return PlotStream(FakeStream.select(self, channel, station))
+
+            def __getitem__(self, key):
+                result = list.__getitem__(self, key)
+                return PlotStream(result) if isinstance(key, slice) else result
+
+        self.PlotStream = PlotStream
+        self.plt = RecPlt(rec)
+
+        class Model:
+            def __init__(self, **kw):
+                pass
+
+            def get_travel_times_geo(self, **kw):
+                lat = kw["receiver_latitude_in_deg"] or 0
+                base = 100 + 3 * abs(lat)
+                return [Arrival(n, base + d) for n, d in zip(["p", "P", "P", "sP", "s", "S", "PP", "SKS"],
+                                                              [0, .5, 1, 20, 30, 45, 60, 90])]
+
+        class Subprocess:
+            PIPE = -1
+
+            def run(self, *a, **k):
+                rec.calls.append(Call("subprocess.run", a, k))
+                return type("R", (), dict(stdout="out", stderr="err", returncode=0))()
+
+        def travel_times(event, params, lat, lon):
+            if owner.travel["raises"]:
+                raise RuntimeError("no model")
+            return owner.travel["p"], owner.travel["s"]
+
+        patcher = patched(
+            pl, plt=self.plt, LineCollection=recording_line_collection(rec), UTCDateTime=FakeUTC, Stream=PlotStream,
+            GridSpec=lambda *a, **k: (rec.calls.append(Call("GridSpec", a, k)), Rec("gs", rec))[1],
+            DateFormatter=lambda f: f"DF({f})", subprocess=Subprocess(), TauPyModel=Model,
+            gps2dist_azimuth=lambda *a: (owner.distance, 0, 0), get_travel_times=travel_times,
+            degrees2kilometers=lambda d: d * 111.19, locations2degrees=lambda a, b, c, d: abs(a - c) + abs(b - d),
+            mdates=type("M", (), {"date2num": staticmethod(lambda x: x.v / 86400.0)}),
+            read=lambda path: owner.land())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.logs = LogCapture()
+        self.logs.__enter__()
+        self.addCleanup(self.logs.__exit__)
+        self.land = lambda: PlotStream([_trace("LAND", c, t0=1000.0, t1=1300.0, amp=7.0) for c in ("HHZ", "HHN", "HHE")])
+        self.land_download = None
+        self.land_raises = False
+
+    # -- builders
+    def das(self, n):
+        return self.PlotStream([_trace(f"D{i:04d}", "DAS", distance=10.0 * i, lat=32 + i / 1000, lon=-16 - i / 1000)
+                                for i in range(n)])
+
+    def processor(self, **ep):
+        owner = self
+
+        class P(pl.PlottingMixin):
+            clock_offset = 0.5
+
+            def dfdas_to_mseed(self, event, write=False):
+                owner.rec.calls.append(Call("dfdas_to_mseed", (event, write, self.dfdas), {}))
+                return owner.das(owner.n_das)
+
+            def download_waveform_data(self, **kw):
+                owner.rec.calls.append(Call("download", (), kw))
+                if owner.land_raises:
+                    raise RuntimeError("boom")
+                return owner.land_download
+
+            def get_current_params(self):
+                return {"k": 1}
+
+        p = P()
+        p.exec_params = dict(station="CABLE", land_station="LAND", plot_land_station=False, plot_stack=False,
+                             plot_section_colour=False, verbose=False)
+        p.exec_params.update(ep)
+        p.path_params = dict(figures_path=os.path.join(self.tmp.name, "figs"), MSEED_path="ms", mseed_land_stations="land.mseed")
+        p.freq_params = dict(land_station_min_freq=0.5, land_station_max_freq=5)
+        p.station_coordinates = {"CABLE": dict(latitude=32.6, longitude=-16.9),
+                                 "LAND": dict(latitude=33.1, longitude=-17.1, channels="HH?")}
+        p.sources = {"EV1": dict(latitude=33.0, longitude=-17.0, depth=10, magnitude=4.2, time="1000", start_time="1000",
+                                 end_time="1100", window_in=20, MSEED_file="ev1.mseed"),
+                     "EV 2": dict(start_time=980.0, latitude=33.0, longitude=-17.0)}
+        p.dfdas, p.mseed_stream, p.event = "LOADED", None, "EV1"
+        self.n_das = 450
+        return p
+
+    def saved(self):
+        return [c.args[0] for c in self.rec.named("plt.savefig")] + [c.args[0] for c in self.rec.named("FIG.savefig")]
+
+    def segment_calls(self):
+        return self.rec.named("LineCollection")
+
+
+def _trace(station, channel, *, distance=0.0, lat=0.0, lon=0.0, t0=1000.0, t1=1200.0, amp=3.0):
+    tr = FakeTrace(np.linspace(-amp, amp, 20), 100.0, station=station, channel=channel)
+    tr.stats.distance = distance
+    tr.stats.coordinates.latitude, tr.stats.coordinates.longitude = lat, lon
+    tr.stats.starttime, tr.stats.endtime = FakeUTC(t0), FakeUTC(t1)
+    tr.stats.location = ""
+    return tr
+
+
+class RecordSection(PlotCase):
+    def test_a_local_event_with_a_land_station_produces_one_saved_figure(self):
+        p = self.processor(plot_land_station=True)
+        p.plot_record_sections(event="EV1")
+        self.assertEqual(len(self.rec.named("plt.figure")), 1, "exactly one figure is created")
+        self.assertEqual(self.rec.named("plt.figure")[0].kwargs["figsize"], (40, 8))
+        self.assertEqual(self.rec.named("GridSpec")[0].args, (1, 4))
+        files = [c for c in self.rec.calls if c.name == "plt.savefig"]
+        self.assertEqual([(c.args[0][-4:], c.kwargs["dpi"]) for c in files], [(".eps", 900), (".pdf", 300)])
+        self.assertEqual(len(self.rec.named("plt.show")), 1)
+        self.assertEqual(len(self.rec.named("plt.close")), 1)
+
+    def test_figure_layout_follows_the_panels(self):
+        for ep, size, grid in ((dict(), (30, 8), (1, 1)), (dict(plot_land_station=True), (40, 8), (1, 4)),
+                               (dict(plot_stack=True), (40, 8), (1, 5))):
+            with self.subTest(ep=ep):
+                self.rec.calls.clear()
+                self.processor(**ep).plot_record_sections(event="EV1")
+                self.assertEqual(self.rec.named("plt.figure")[0].kwargs["figsize"], size)
+                self.assertEqual(self.rec.named("GridSpec")[0].args, grid)
+
+    def test_cable_traces_are_thinned_by_distance_class(self):
+        """A local event keeps up to ~400 traces, a regional/teleseismic one ~100: every n-th trace."""
+        p = self.processor()
+        self.n_das = 900
+        p.plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("stream.plot")[0].args[0], 450)       # 900 / (900 // 400)
+        self.rec.calls.clear()
+        self.distance = 500000
+        p = self.processor()
+        self.n_das = 250
+        p.plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("stream.plot")[0].args[0], 125)       # 250 / (250 // 100)
+        self.rec.calls.clear()
+        p = self.processor()
+        self.n_das = 60                                                         # fewer than the limit: all kept
+        p.plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("stream.plot")[0].args[0], 60)
+
+    def test_the_cable_stream_is_filtered_for_the_distance(self):
+        self.processor().plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("stream.filter")[0].kwargs["freqmax"], 30)
+        self.rec.calls.clear()
+        self.distance = 500000
+        self.processor().plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("stream.filter")[0].kwargs["freqmax"], 0.1)
+
+    def test_the_suffix_and_the_land_panel_names_end_up_in_the_file_name(self):
+        self.processor(plot_land_station=True).plot_record_sections(event="EV1", suffix="w1")
+        name = self.saved()[0]
+        self.assertIn("EV1_record-section_w1", name)
+        self.assertIn("LAND-HHZ", name)
+
+    def test_stacks_are_added_as_side_panels(self):
+        self.processor(plot_stack=True).plot_record_sections(event="EV1")
+        self.assertEqual(len(self.rec.named("stream.stack")), 4)
+        self.assertIn("DAS-", self.saved()[0])
+
+    def test_colour_option_changes_the_section_style(self):
+        self.processor(plot_section_colour=True).plot_record_sections(event="EV1")
+        self.assertIn("fillcolors", self.rec.named("stream.plot")[0].kwargs)
+        self.rec.calls.clear()
+        self.processor().plot_record_sections(event="EV1")
+        self.assertNotIn("fillcolors", self.rec.named("stream.plot")[0].kwargs)
+
+    def test_without_data_it_warns_and_draws_nothing_more(self):
+        p = self.processor()
+        p.dfdas = None
+        p.plot_record_sections(event="EV1")
+        self.assertTrue(self.logs.has("No Stream available", "WARNING"))
+        self.assertEqual(self.rec.named("plt.savefig"), [])
+
+    def test_a_dataframe_is_converted_and_the_original_restored(self):
+        p = self.processor()
+        marker = pd.DataFrame({"a": [1]})
+        p.plot_record_sections(dataset=marker, event="EV1")
+        self.assertIs(self.rec.named("dfdas_to_mseed")[0].args[2], marker)
+        self.assertEqual(p.dfdas, "LOADED")
+
+    def test_a_stream_is_used_as_given(self):
+        p = self.processor()
+        p.plot_record_sections(dataset=self.das(300), event="EV1")
+        self.assertEqual(self.rec.named("dfdas_to_mseed"), [])
+
+    def test_missing_land_data_falls_back_to_a_download(self):
+        self.land_download = self.PlotStream([_trace("LAND", c, t0=1000.0, t1=1300.0) for c in ("HHZ", "HHN", "HHE")])
+        p = self.processor(plot_land_station=True)
+        p.station_coordinates["LAND"]["channels"] = "ZZ?"           # nothing in the file matches
+        p.plot_record_sections(event="EV1")
+        self.assertEqual(len(self.rec.named("download")), 1)
+        self.assertTrue(self.logs.has("Successfully downloaded"))
+
+    def test_regression_land_requested_nothing_found_download_fails_stack_on(self):
+        """Used to stop with UnboundLocalError (ylim was never set)."""
+        self.land_raises = True
+        p = self.processor(plot_land_station=True, plot_stack=True)
+        p.station_coordinates["LAND"]["channels"] = "ZZ?"
+        p.plot_record_sections(event="EV1")
+        self.assertTrue(self.saved())
+        self.assertTrue(self.logs.has("EIDA download attempt failed", "ERROR"))
+
+    def test_regression_land_off_stack_off_but_the_download_returns_data(self):
+        self.land_download = self.PlotStream([_trace("LAND", c, t0=1000.0, t1=1300.0) for c in ("HHZ", "HHN", "HHE")])
+        self.processor().plot_record_sections(event="EV1")
+        self.assertTrue(self.saved())
+
+    def test_phase_curves_are_overlaid_on_the_cable_section(self):
+        self.processor().plot_record_sections(event="EV1")
+        curves = [c for c in self.rec.calls if "twinx" in c.name and c.name.endswith(".plot")]
+        self.assertGreaterEqual(len(curves), 3)                       # one curve per phase
+        self.assertTrue(all(c.kwargs.get("color") == "red" for c in curves))
+
+
+class SeismicSection(PlotCase):
+    def frame(self, **kw):
+        kw.setdefault("n_ch", 600)
+        kw.setdefault("n_s", 4000)
+        kw.setdefault("dt_s", 0.01)
+        kw.setdefault("dx", 100.0)
+        kw.setdefault("amplitude", 1.0)
+        frame = das_frame(**kw)
+        frame.meta["time"] = 1000.0            # the window starts 20 s after the origin time of EV 2 below
+        return frame
+
+    def run_method(self, method, frame=None, event="EV1", **kw):
+        p = self.processor()
+        p.dfdas = self.frame() if frame is None else frame
+        getattr(p, method)(event=event, **kw)
+        return p
+
+    def figure_files(self):
+        return [os.path.relpath(c.args[0], self.tmp.name).replace(os.sep, "/") for c in self.rec.named("FIG.savefig")]
+
+    def test_section_is_saved_under_the_event_name_and_suffix(self):
+        self.run_method("plot_seismic_section", suffix="_w1")
+        self.assertEqual(self.figure_files(), ["figs/Seismic_Plots/EV1_record_section_w1.png"])
+        self.assertTrue(os.path.isdir(os.path.join(self.tmp.name, "figs", "Seismic_Plots")))
+        self.assertEqual(len(self.rec.named("plt.show")), 1)
+        self.assertEqual(len(self.rec.named("plt.close")), 1)
+
+    def test_enhanced_section_is_saved_under_the_event_name_and_suffix(self):
+        self.run_method("plot_seismic_enhanced", suffix="_w1")
+        self.assertEqual(self.figure_files(), ["figs/Seismic_Plots/EV1_enhanced_section_w1.png"])
+
+    def test_no_suffix_keeps_the_plain_names(self):
+        self.run_method("plot_seismic_section")
+        self.run_method("plot_seismic_enhanced")
+        self.assertEqual(self.figure_files(), ["figs/Seismic_Plots/EV1_record_section.png",
+                                               "figs/Seismic_Plots/EV1_enhanced_section.png"])
+
+    def test_without_data_nothing_is_drawn(self):
+        for method in ("plot_seismic_section", "plot_seismic_enhanced"):
+            with self.subTest(method=method):
+                p = self.processor()
+                p.dfdas = None
+                getattr(p, method)(event="EV1")
+                self.assertEqual(self.figure_files(), [])
+        self.assertTrue(self.logs.has("No data in memory to plot", "WARNING"))
+
+    def test_an_offset_range_without_channels_is_an_error_not_a_crash(self):
+        self.run_method("plot_seismic_section", start_offset_km=900.0)
+        self.run_method("plot_seismic_enhanced", start_offset_km=900.0, end_offset_km=950.0)
+        self.assertEqual(self.figure_files(), [])
+        self.assertEqual(len(self.logs.messages("ERROR")), 2)
+
+    def test_phase_failures_are_logged_but_the_figure_is_still_saved(self):
+        self.travel["raises"] = True
+        self.run_method("plot_seismic_section")
+        self.run_method("plot_seismic_enhanced")
+        self.assertEqual(len(self.figure_files()), 2)
+        self.assertTrue(self.logs.has("Unable to calculate theoretical phases", "ERROR"))
+        self.assertTrue(self.logs.has("Error computing phases", "ERROR"))
+
+    def test_the_section_marks_p_s_and_t_inside_the_window(self):
+        self.travel.update(p=[Arrival("p", 5.0)], s=[Arrival("s", 12.0)])      # seconds after the origin time
+        self.run_method("plot_seismic_section")
+        labels = [c.args[2] for c in self.rec.calls if c.name == "AX.text"]
+        self.assertEqual(sorted(set(labels)), ["P", "S", "T"])
+        self.assertEqual(len(labels), 6)                       # each at both edges
+
+    def test_phases_outside_the_window_are_warned_about(self):
+        self.run_method("plot_seismic_section", max_time_s=10.0)
+        self.assertTrue(self.logs.has("is outside the plotted window", "WARNING"))
+
+    def test_the_section_draws_one_segment_per_picked_trace(self):
+        self.run_method("plot_seismic_section", start_offset_km=40.0, end_offset_km=45.0, dx_meters=250.0)
+        segments = self.segment_calls()[0].args[0]
+        self.assertEqual(segments.shape[0], 20)                # 5 km at 250 m spacing
+        self.assertEqual(segments.shape[1], 4000)
+
+    def test_a_flat_channel_is_dropped_without_agc(self):
+        frame = self.frame()
+        frame[frame.columns[400]] = 0.0                         # channel 400 -> offset 40.0 km
+        self.run_method("plot_seismic_section", frame, start_offset_km=39.0, end_offset_km=41.0,
+                        dx_meters=100.0, use_agc=False)
+        with_flat = self.segment_calls()[-1].args[0].shape[0]
+        self.run_method("plot_seismic_section", self.frame(), start_offset_km=39.0, end_offset_km=41.0,
+                        dx_meters=100.0, use_agc=False)
+        self.assertEqual(with_flat, self.segment_calls()[-1].args[0].shape[0] - 1)
+
+    def test_the_enhanced_plot_decimates_channels_by_step(self):
+        self.run_method("plot_seismic_enhanced", channel_step=1, start_offset_km=40.0, end_offset_km=45.0)
+        self.run_method("plot_seismic_enhanced", channel_step=5, start_offset_km=40.0, end_offset_km=45.0)
+        first, second = [c.args[0].shape[0] for c in self.segment_calls()]
+        self.assertEqual(first, 51)
+        self.assertEqual(second, 11)
+
+    def test_an_event_name_with_spaces(self):
+        self.run_method("plot_seismic_section", event="EV 2")
+        self.run_method("plot_seismic_enhanced", event="EV 2")
+        self.assertEqual(self.figure_files(), ["figs/Seismic_Plots/EV_2_record_section.png",
+                                               "figs/Seismic_Plots/EV 2_enhanced_section.png"])
+
+
+if __name__ == "__main__":
+    unittest.main()

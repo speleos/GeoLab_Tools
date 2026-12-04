@@ -1,0 +1,63 @@
+# Tests
+
+237 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+`src/`, so they are not installed with the package (they are included in the source
+distribution).
+
+```bash
+python -m unittest discover -s tests          # from the repository root
+pytest tests                                  # also works: pytest collects unittest classes
+python tests/test_whale.py                    # one file
+```
+
+The package is found automatically (`src/das_processor`, next to this folder). To test another
+copy, or an installed one: `DAS_PACKAGE_DIR=/path/to/das_processor`. A source tree next to
+`tests/` always wins over an installed copy.
+
+Needs: Python 3.10+, numpy, scipy, pandas, matplotlib, sympy. `obspy`, `h5py` and `tqdm`
+are **not** needed: if they are missing, empty stand-ins are installed; if they are present they
+are simply not used by the tests (see below).
+
+## What is covered
+
+| File | Tests | Covers |
+|---|---:|---|
+| `test_das_io.py` | 48 | `load_DAS_files` (values, joining files, sample/channel selection, every sensitivity mode, integration, spikes, column labels, errors), legacy-metadata repair, `find_DAS_files` on real directory trees |
+| `test_whale.py` | 44 | detector on synthetic data with planted calls (all modes), settings and input validation, template cache, report and figure handling, `detect_whales` chain step |
+| `test_plotting.py` | 39 | numeric plot helpers, `plot_record_sections`, `plot_seismic_section`, `plot_seismic_enhanced` |
+| `test_process_events.py` | 20 | event modes, skipped events, S3 download, `run_process_chain` parameter injection, duplicate log lines |
+| `test_mseed.py` | 16 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes |
+| `test_stationxml.py` | 15 | response stages, shared objects, decimation stages, error cases |
+| `test_api.py` | 13 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on |
+| `test_config.py` | 13 | `das-processor init`, template loading, whale templates, what the wheel will contain |
+| `test_coords.py` | 11 | coordinate cache (read once, edits noticed), azimuth, station names, coordinate degrading |
+| `test_filters_scaling.py` | 9 | int32 checks, FIR and Chebyshev design, zero-phase low-pass |
+| `test_logging.py` | 9 | console/file levels from `verbose`, TRACE level, handlers |
+
+## How they work
+
+The tests exercise the package's own logic and replace only what sits at the edge of the
+process. `fakes.py` provides stand-ins for ObsPy streams and traces (with a working
+cross-correlation), HDF5 files, recording matplotlib objects, TauP, and the StationXML classes.
+Each test patches the names the package module uses (`mock.patch.multiple(module, Stream=...)`),
+so the result is the same whether or not the real libraries are installed. Numerics (scipy
+filters, numpy, pandas) are always the real ones. `_support.py` finds the package and installs
+the stand-ins for missing third-party modules.
+
+## Known issue pinned by a test
+
+`test_config.py` records that the template `sources.py` event `SUBSET` asks for the channel
+range `mseed_IRIS_ALL`, which the template `defaults.py` does not define
+(`KNOWN_UNDEFINED_RANGES`). Add the range or change the event, then empty that dictionary.
+
+## What they do not cover
+
+- Behaviour of the real `obspy`, `h5py`, TauP and S3: for that, add a few integration tests with
+  small real files (one HDF5 file, one MiniSEED round trip, one StationXML validation).
+- How the figures look. The plotting tests check what is drawn and saved, not the pixels.
+
+## Adding a test
+
+Put it in the file for the module, derive from the `...Case` base class there (it sets up the
+fakes), and prefer asserting a property of the result (a value, a file name, a call that was or was
+not made) over comparing against a stored output.
