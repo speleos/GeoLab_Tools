@@ -1026,8 +1026,9 @@ class PlottingMixin:
             figsize = (30, 8)
             gs = GridSpec(1, 1)
         fig = plt.figure(figsize=figsize)
-
-        arrivals_p = get_travel_times_geo(
+    
+        i91 = TauPyModel(model="iasp91")
+        arrivals_p = i91.get_travel_times_geo(
             source_depth_in_km=source_depth, receiver_latitude_in_deg=station_lat,
             receiver_longitude_in_deg=station_lon, source_latitude_in_deg=source_latitude,
             source_longitude_in_deg=source_longitude,
