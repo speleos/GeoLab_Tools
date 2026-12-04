@@ -13,7 +13,7 @@ import importlib.util
 from importlib.resources import files
 from pathlib import Path
 
-TEMPLATES = ("defaults.py", "sources.py", "baleen_whale_detector_defaults.py")
+TEMPLATES = ("defaults.py", "sources.py")
 WHALE_TEMPLATES = ("FIN", "BLUE", "SEI", "MINKE", "HUMPBACK")
 
 

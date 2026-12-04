@@ -6,56 +6,108 @@ GPL-3.0). See the LICENSE file.
 Usage
 -----
     das-processor init            # copies defaults.py and sources.py to ./
-    from das_processor import *   # as before: process_events, DASProcessor, ...
+    from das_processor import *   # process_events, DASProcessor, create_global_params, ...
+
+The names below are loaded lazily, from the module that defines them, so that
+``das-processor init`` and ``import das_processor`` work without importing obspy,
+matplotlib, etc.; each module is imported the first time one of its names is used.
 """
+
+from __future__ import annotations
 
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING
 
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
     __version__ = "0.2.0"
 
-from .config import init_config, load_config
+from .config import init_config, init_whale_templates, load_config
 
-# Public names defined in das_processor.py. They are loaded lazily so that
-# `das-processor init` works without importing obspy, matplotlib, etc.
-_LAZY = {name: ".das_processor" for name in (
-    # entry point and validation
-    "process_events",
-    "create_global_params",
-    "validate_source_channel_ranges",
-    "validate_sources",
-    # main class
-    "DASProcessor",
-    # DAS file reading/writing (simpleDAS-derived)
-    "DASDataFrame",
-    "find_DAS_files",
-    "load_DAS_files",
-    "get_data_indexes",
-    "get_filemeta",
-    "save_to_DAS_file",
-    "str2datetime",
-    "convert_index_to_rel_time",
-    "create_time_axis",
-    "unwrap",
-    "wrap",
-    # helpers
-    "get_travel_times",
-    "get_coordinates",
-    "get_azimuth_dip",
-    "encode_station_name",
-    "station_xml_creation",
-    "degrade_coordinates",
-    "get_cheby2_coeffs",
-    "zerophase_chebyshev_lowpass_filter",
-    "get_data_from_S3",
-    "baleen_whale_detector",
-)}
+# Public names and the module that defines them. Keep the TYPE_CHECKING block
+# below in step with this table (a test checks that they agree).
+_EXPORTS = {
+    ".das_processor": (
+        # entry point, validation and the main class
+        "process_events",
+        "create_global_params",
+        "validate_source_channel_ranges",
+        "validate_sources",
+        "DASProcessor",
+    ),
+    ".das_io": (
+        # DAS file reading/writing (simpleDAS-derived)
+        "DASDataFrame",
+        "find_DAS_files",
+        "load_DAS_files",
+        "get_data_indexes",
+        "get_filemeta",
+        "save_to_DAS_file",
+        "str2datetime",
+        "convert_index_to_rel_time",
+        "create_time_axis",
+        "unwrap",
+        "wrap",
+    ),
+    ".coords": (
+        "get_travel_times",
+        "get_coordinates",
+        "get_azimuth_dip",
+        "encode_station_name",
+        "degrade_coordinates",
+        "clear_coords_cache",
+    ),
+    ".stationxml": ("station_xml_creation",),
+    ".filters": ("get_cheby2_coeffs", "zerophase_chebyshev_lowpass_filter"),
+    ".s3": ("get_data_from_S3",),
+    ".whale": (
+        # baleen whale call detection on ObsPy streams
+        "detect_baleen_whales",
+        "DetectionParams",
+        "SpectrogramParams",
+        "WhaleResult",
+    ),
+}
+_LAZY = {name: module for module, names in _EXPORTS.items() for name in names}
 
 # `from das_processor import *` imports exactly these names.
-__all__ = ["init_config", "load_config", "__version__", *_LAZY]
+__all__ = ["init_config", "init_whale_templates", "load_config", "__version__", *_LAZY]
+
+if TYPE_CHECKING:  # for editors and type checkers; never executed
+    from .coords import (
+        clear_coords_cache,
+        degrade_coordinates,
+        encode_station_name,
+        get_azimuth_dip,
+        get_coordinates,
+        get_travel_times,
+    )
+    from .das_io import (
+        DASDataFrame,
+        convert_index_to_rel_time,
+        create_time_axis,
+        find_DAS_files,
+        get_data_indexes,
+        get_filemeta,
+        load_DAS_files,
+        save_to_DAS_file,
+        str2datetime,
+        unwrap,
+        wrap,
+    )
+    from .das_processor import (
+        DASProcessor,
+        create_global_params,
+        process_events,
+        validate_source_channel_ranges,
+        validate_sources,
+    )
+    from .filters import get_cheby2_coeffs, zerophase_chebyshev_lowpass_filter
+    from .s3 import get_data_from_S3
+    from .stationxml import station_xml_creation
+    from .whale import DetectionParams, SpectrogramParams, WhaleResult, detect_baleen_whales
 
 
 def __getattr__(name):

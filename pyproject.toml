@@ -49,9 +49,13 @@ Issues = "https://github.com/speleos/GeoLab_Tools/issues"
 where = ["src"]
 namespaces = false
 
-# Ships the two configuration templates (defaults.py, sources.py) inside the wheel.
+# Ships the configuration templates (defaults.py, sources.py) and the whale-call
+# templates inside the wheel. The tests live in tests/, outside src/, so they are not installed.
 [tool.setuptools.package-data]
-das_processor = ["templates/*.py"]
+das_processor = ["templates/*.py", "templates/whale_templates/*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.setuptools_scm]
 fallback_version = "0.0.0"   # used when there is no git metadata (e.g. a ZIP download)

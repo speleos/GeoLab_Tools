@@ -1,0 +1,5 @@
+# The wheel contains only src/das_processor. This keeps the tests in the source
+# distribution even when it is built without git metadata (setuptools-scm adds
+# tracked files on its own).
+recursive-include tests *.py *.md
+global-exclude __pycache__ *.py[cod]

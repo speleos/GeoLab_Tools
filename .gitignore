@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+# files the package writes into the working folder
+DAS_processor_*.log
+Whale_detector.png
