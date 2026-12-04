@@ -408,6 +408,12 @@ class DASProcessor(PlottingMixin):
                                   "decimation_steps": self.get_decimation_steps()},
         }
 
+    def _reset_decimation_history(self, domain=None):
+        """Drop recorded steps."""
+        self.dfdas_decimation_steps    
+        if self.mseed_stream is not None:
+            self.mseed_stream.decimation_steps.clear()
+    
     @contextmanager
     def temporary_event_paths(self, event_name):
         """
