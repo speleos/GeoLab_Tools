@@ -51,7 +51,11 @@ def get_travel_times(
     for arr in arrivals_s:
         arr.time=round(arr.time, 3)
         
-    logger.debug("%s %s", arrivals_p, arrivals_s)
+
+    parts = [x for x in (arrivals_p, arrivals_s) if x]
+    if parts:
+        logger.debug(" ".join(parts))  
+    #logger.debug("%s %s", arrivals_p, arrivals_s)
 
     return arrivals_p, arrivals_s
 
