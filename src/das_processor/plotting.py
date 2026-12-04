@@ -1029,17 +1029,18 @@ class PlottingMixin:
     
         i91 = TauPyModel(model="iasp91")
         logging.info("Calculating travel times.")
-        logging.info(f'source_depth: {source_depth}'
-                     f'source latitude: {source_latitude}'
-                     f'source longitude: {source_longitude}'
-                     f'latitude: {station_lat}'
-                     f'longitude: {station_lon}'
+        logging.info(f'source_depth: {source_depth}\n'
+                     f'source latitude: {source_latitude}\n'
+                     f'source longitude: {source_longitude}\n'
+                     f'latitude: {station_lat}\n'
+                     f'longitude: {station_lon}\n'
                      f'phase: {self._RECORD_PHASES}')
         arrivals_p = i91.get_travel_times_geo(
             source_depth_in_km=source_depth, receiver_latitude_in_deg=station_lat,
             receiver_longitude_in_deg=station_lon, source_latitude_in_deg=source_latitude,
             source_longitude_in_deg=source_longitude,
             phase_list=self._RECORD_PHASES, ray_param_tol=0.1)
+        logging.info(f'Arrivals: {arrivals_p}')
 
         # Time window: from window_in before the first P to the event duration
         time_delta = event_info["window_in"] + (
