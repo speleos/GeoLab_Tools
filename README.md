@@ -1,527 +1,71 @@
-# das-processor
+# Tests
 
-Tools for processing Distributed Acoustic Sensing (DAS) data recorded with OptoDAS interrogators: cut an event window out of continuous HDF5 files, decimate it, export it to MiniSEED / CSV / HDF5, build StationXML, detect baleen whale calls, and produce record sections, spectrograms and other plots.
-
-Work is organised around **events**. An event is a dictionary in `sources.py` that says *what* to cut (time window, channels, location) and, optionally, *which processing steps* to run on it (the **process chain**). You can also skip the process chain and drive the processor yourself, step by step (see [Processing without a process chain](#processing-without-a-process-chain)).
-
-## Contents
-
-1. [Installation](#installation)
-2. [Quick start](#quick-start)
-3. [The configuration files](#the-configuration-files)
-4. [Defining an event with processing steps](#defining-an-event-with-processing-steps)
-5. [Running events](#running-events)
-6. [Other event modes](#other-event-modes)
-7. [Processing without a process chain](#processing-without-a-process-chain)
-8. [Whale call detection](#whale-call-detection)
-9. [Output files and logs](#output-files-and-logs)
-10. [Logging and verbosity](#logging-and-verbosity)
-11. [Troubleshooting](#troubleshooting)
-12. [Development](#development)
-13. [License and credits](#license-and-credits)
-
-## Installation
-
-Requires Python 3.10 or newer.
+266 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+`src/`, so they are not installed with the package (they are included in the source
+distribution).
 
 ```bash
-pip install git+https://github.com/speleos/GeoLab_Tools.git
+python -m unittest discover -s tests          # from the repository root
+pytest tests                                  # also works: pytest collects unittest classes
+python tests/test_whale.py                    # one file
 ```
 
-For development (editable install, plus `pytest`, `build` and `twine`):
-
-```bash
-git clone https://github.com/speleos/GeoLab_Tools.git
-cd GeoLab_Tools
-pip install -e ".[dev]"
-python -m unittest discover -s tests      # see Development
-```
-
-## Quick start
-
-**1. Create the configuration files** in the folder where you will work:
-
-```bash
-das-processor init
-```
-
-or from Python:
-
-```python
-from das_processor import init_config
-init_config()          # creates defaults.py and sources.py if they do not exist
-```
-
-Existing files are never overwritten (use `init_config(overwrite=True)` to reset them).
-
-**2. Edit them.** In `defaults.py` set your data paths, channel ranges and station coordinates. In `sources.py` define the events you want to process.
-
-Whale-call detection (optional) needs a template file in the folder where you run it; `init_whale_templates()` copies the bundled one (`FIN_100Hz.txt`), see [Whale call detection](#whale-call-detection).
-
-**3. Run** (a complete script is shown in [Running events](#running-events)):
-
-```python
-from das_processor import *
-from sources import sources
-from defaults import *          # or import the names you need, see below
-
-DAS = process_events(["MY_EVENT"], global_params)   # returns the processor of the last event
-DAS.dfdas                                           # the loaded data
-```
-
-## The configuration files
-
-`defaults.py` and `sources.py` are plain Python files that live in **your** working folder, not inside the package. Edit them freely.
-
-### `defaults.py`
-
-| Name | Contents |
-|---|---|
-| `path_params` | Folders for raw data (`experiment_path`, `DAS_data_path`), cut events (`events_path`), MiniSEED output (`MSEED_path`), figures (`figures_path`), coordinate tables and so on |
-| `channel_ranges` | Named channel selections: lists of `channel_min`, `channel_max`, `channel_step` (in units of the ROI step). Events refer to them by name |
-| `offset_ranges` | Named offset selections (used by `extract_channel_subset`) |
-| `freq_params` | Default `decimation_factor` and land-station filter limits |
-| `acquisition_params` | OptoDAS defaults: `roi_step`, `gauge_length`, `dx`, `overlap`, `gps_status`, sensitivity, `original_sample_rate`. Updated from the file headers while loading |
-| `trace_header` | Network metadata per network code (`'5V'`, `'3X'`, ...) used for MiniSEED headers and StationXML |
-| `station_coordinates` | Land/reference stations, with `latitude` and `longitude` (and `channels`) |
-| `clock_offset` | Clock correction in seconds, applied to events where `GPS` is `False` |
-
-### `sources.py`
-
-Defines one dictionary called `sources`, with one entry per event. See the next section.
-
-## Defining an event with processing steps
-
-Add an entry to `sources` in `sources.py`. The key is the event name:
-
-```python
-sources = {
-    "STATIONXML_20260413": {
-        "start_time": "2026-04-13T00:00:00",
-        "type": "seismic",
-        "magnitude": 2.3, "latitude": 31.51, "longitude": -16.21, "depth": 0.0,
-        "window_in": 0,
-        "window_duration": 30,
-        "GPS": True,
-        "channel_ranges": "mseed_A",
-        "DAS_data_path": "/mnt/DOMLUIZ/DATA_dphi",
-        "mseed_output_path": "/tmp/mseed",
-
-        "process_chain": [
-            {"operation": "decimate_dfdas", "params": {"factors": [2]}},
-            {"operation": "dfdas_to_mseed", "params": {"write": "channels"}},
-        ],
-    },
-}
-```
-
-### Event fields
-
-| Field | Meaning |
-|---|---|
-| `start_time` | Reference time, ISO format. For `type: "seismic"` this is the earthquake origin time; for any other type it is the start of the window |
-| `type` | `"seismic"` computes the P arrival with TauP at the reference station (needs `magnitude`, `latitude`, `longitude`, `depth`) and cuts the window around it. Any other value cuts `start_time - window_in` directly |
-| `window_in` | Seconds to include **before** the P arrival (seismic) or before `start_time` (other types) |
-| `window_duration` | Seconds to include after that point. Total length is `window_in + window_duration`. For `type: "time_lapse"` it is the duration of each temporal slice, and processing is repeated until `end_time` is reached |
-| `end_time` | Reference time, ISO format. For `type: "time_lapse"` this marks the time of the last slice of length `window_duration` to be processed |
-| `GPS` | `True` if the interrogator clock was GPS-locked. If `False`, `clock_offset` is applied to the start time |
-| `local` | `True` Defines if an earthquake is local or not. For `type: "seismic"` this changes plotting parameters |
-| `channel_ranges` | Name of an entry in `channel_ranges` in `defaults.py`. Validated at start-up: unknown names raise an error |
-| `DAS_data_path` | Folder with the raw files (sub-folders named `YYYYMMDD`). Overrides `path_params["experiment_path"]` for this event only |
-| `mseed_output_path` | Overrides `path_params["MSEED_path"]` for this event |
-| `events_path` | Overrides `path_params["events_path"]` (where the cut event HDF5 is cached) |
-| `save_DAS_event` | `True`/`False` overrides `exec_params["save_DFDAS"]` for this event, but does not overwrite existing files |
-| `mode` | Optional. See [Other event modes](#other-event-modes). Leave out for a normal event |
-| `process_chain` | Optional list of processing steps (below) |
-
-Path overrides are applied while the event runs and restored afterwards, so events with different data folders can be processed in one call.
-
-### The process chain
-
-`process_chain` is a list of steps run **in order** on the loaded data, each step acting on `DAS.dfdas` in place. Each step has the name of a `DASProcessor` method and its arguments:
-
-```python
-{"operation": "<method name>", "params": {"<argument>": <value>, ...}}
-```
-
-Rules:
-
-- `operation` can be any method of `DASProcessor`. Unknown names are logged as a warning and skipped.
-- `params` are passed as keyword arguments. Keys that the method does not accept are **silently dropped**, so check spelling.
-- If the method has an `event` or `suffix` argument you do not need to supply it: the current event name and the window suffix are filled in automatically. Steps that write files use the suffix in the file names, so the windows of a `time_lapse` event do not overwrite each other.
-- Order matters. For example, decimate before converting to MiniSEED.
-
-Commonly used operations:
-
-| Operation | Main arguments | What it does |
-|---|---|---|
-| `decimate_dfdas` | `factors` (list, e.g. `[2]` or `[5, 2]`) | Anti-aliased decimation of `dfdas`. Without `factors`, uses `freq_params["decimation_factor"]` |
-| `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
-| `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
-| `save_dfdas_file` | `params` | Saves `dfdas` to HDF5 |
-| `extract_channel_subset` | `offset_range_key` | Keeps the channels of a named entry in `offset_ranges` |
-| `fk_filter` | `vmin`, `vmax`, `sigma`, `taper`, `dtype` | Apparent-velocity (frequency-wavenumber) pass filter on `dfdas`, in place |
-| `plot_seismic_section` / `plot_seismic_2d` / `plot_seismic_zoom` / `plot_seismic_enhanced` | `channel_step`, `start_offset_km`, `end_offset_km`, `max_time_s`, `scale_factor`, ... | Record sections (use travel-time phases, so they expect a `seismic` event) |
-| `plot_spectrogram` | `freq_type` | Spectrogram plots |
-| `calculate_hilbert_envelope` | `params` | Envelope calculation and plot |
-| `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
-| `plot_record_sections` | `dataset` | Combined record sections (with land station and/or stacks) |
-| `detect_whales` | `species`, `template`, `detection_mode`, `detection`, `spectrogram`, ... | Baleen whale call detection; see [Whale call detection](#whale-call-detection) |
-| `download_waveform_data` | `station_code`, `starttime`, `endtime`, `network`, `channel`, ... | Download land-station waveforms from an EIDA node |
-
-Use `help(DASProcessor.<method>)` for the full list of arguments.
-
-## Running events
-
-Save as `run.py` in the folder that contains `defaults.py` and `sources.py`:
-
-```python
-from das_processor import *
-init_config()                 # if the sources.py and defailts.py files are missing, it will create them 
-
-import sources
-import defaults
-
-events_to_process = ["EQ_20260413"]
-
-exec_params = {
-    "events_to_process": events_to_process,
-    "station": "FIMU",          # key of station_coordinates, used for epicentral distance
-    "land_station": "PMAR",
-    "network": "5V",            # key of trace_header
-    "clock_offset": clock_offset,   # seconds, used when an event has "GPS": False
-
-    "save_DFDAS": True,         # cache the cut window as <events_path>/<event>.hdf5
-    "save_figures": True,
-    "replace_figures": False,
-    "stationXML": True,
-    "encode_station_name": True,
-    "julian_date": True,
-    "degrade_coordinates": False,
-    "verbose": True,
-}
-
-global_params = create_global_params(defaults, sources, exec_params)
-
-DAS=process_events(events_to_process, global_params)
-
-print(DAS.dfdas.shape)        # (samples, channels)
-```
-
-What `process_events` does for every event in the list:
-
-1. Looks up the event in `sources` (unknown names are reported and skipped).
-2. Works out the time window (TauP travel times for seismic events, clock offset when `GPS` is `False`).
-3. Reads the channels selected by `channel_ranges`, either from the cached event HDF5 in `events_path` (if present) or from the raw files in `DAS_data_path`.
-4. Runs the event's `process_chain`, if it has one.
-5. Logs what it does (see [Logging and verbosity](#logging-and-verbosity)).
-
-`process_events` returns a DAS object with DAS.dfdas holding the DAS data.
-
-Run it with `python run.py`, or paste it into a notebook.
-
-> `exec_params["station"]` must be a key of `station_coordinates`, and `exec_params["network"]` a key of `trace_header`.
-
-## Other event modes
-
-Set `"mode"` in the event to change what `process_events` does.
-
-### `time_lapse`: many consecutive windows
-
-Cuts the interval `start_time` to `end_time` into windows of `window_duration` seconds and runs the process chain on every window. Windows that already exist in `events_path` are skipped, and each window's outputs get a unique suffix such as `_20260413_0000`.
-
-```python
-"TIMELAPSE_20260413": {
-    "mode": "time_lapse",
-    "start_time": "2026-04-13T00:00:00",
-    "end_time": "2026-04-13T01:00:00",
-    "window_duration": 30,
-    "window_in": 0,
-    "type": "seismic", "GPS": True,
-    "channel_ranges": "mseed_A",
-    "DAS_data_path": "/mnt/DATA_dphi",
-    "mseed_output_path": "/tmp/mseed",
-    "process_chain": [
-        {"operation": "decimate_dfdas", "params": {"factors": [2]}},
-        {"operation": "dfdas_to_mseed", "params": {"write": "channels"}},
-    ],
-},
-```
-
-Data is released after each window, so `DAS.dfdas` is `None` for time-lapse events.
-
-### `s3_download`: fetch raw files from S3
-
-Uses `boto3` (installed with the package). Downloads the files covering `start_time` to `end_time` into `DAS_data_path`. Set `"unsigned": True` for anonymous access; a failed download is logged as an error:
-
-```python
-"S3_20260413": {
-    "mode": "s3_download",
-    "s3_bucket": "my-bucket",
-    "endpoint_url": "https://s3.example.org",
-    "unsigned": True,                 # anonymous access
-    "start_time": "2026-04-13T00:00:00",
-    "end_time": "2026-04-13T01:00:00",
-    "DAS_data_path": "/mnt/DATA_dphi",
-},
-```
-
-## Processing without a process chain
-
-The process chain is a convenience. Everything it does is a normal method call, so you can load data and decide what to do next interactively. There are two levels.
-
-### A. Load an event, then call the methods yourself
-
-Define the event in `sources.py` **without** a `process_chain` (it still provides the time window, channels and paths), then work on the result:
-
-```python
-DAS = process_events(["STATIONXML_20260413"], global_params)
-
-DAS.dfdas                              # DASDataFrame: rows = time samples, columns = channels
-DAS.dfdas.meta                         # metadata, e.g. meta["dt"] (sample interval) and meta["time"]
-
-DAS.decimate_dfdas(factors=[2])        # same as the "decimate_dfdas" step. Replaces DAS.dfdas with the decimated data
-DAS.plot_seismic_section(channel_step=10, max_time_s=30)
-DAS.dfdas_to_mseed("STATIONXML_20260413", write="channels") # builds DAS.mseed_stream and writes one MiniSEED file per channel
-```
-
-You see the data between steps, repeat a step with other arguments, or stop after any step. The arguments are exactly the `params` you would put in a chain.
-
-Without `process_events`, build the processor yourself:
-
-```python
-event = "STATIONXML_20260413"
-
-DAS = DASProcessor(global_params)
-DAS.event_info = sources[event]
-
-with DAS.temporary_event_paths(event):      # applies the event's path overrides
-    ok = DAS.load_event_data(event)         # True when data was found and loaded
-    if ok:
-        DAS.decimate_dfdas(factors=[2])
-        DAS.dfdas_to_mseed(event, write="channels")
-```
-
-### B. Read the files directly, with no event definition
-
-If you only want the data as a table, bypass `sources` completely and use the low-level readers:
-
-```python
-import datetime
-import numpy as np
-from das_processor import find_DAS_files, load_DAS_files
-
-# 1. Locate the files overlapping a time window.
-files, chIndex, samples = find_DAS_files(
-    "/mnt/DATA_dphi",                      # folder with YYYYMMDD sub-folders
-    start=datetime.datetime(2026, 4, 13, 0, 0, 0),
-    duration=datetime.timedelta(seconds=30),
-    channels=np.arange(2000, 8000, 50),            # channel numbers as in the file header
-)
-
-# 2. Load them.
-dfdas = load_DAS_files(files, chIndex, samples, integrate=False)
-
-print(dfdas.shape)           # (samples, channels)
-print(dfdas.meta["dt"])      # sample interval in seconds
-```
-
-`dfdas` is a pandas DataFrame, so you can use any scientific Python tool on it:
-
-```python
-import pandas as pd
-from scipy import signal
-
-fs = 1 / dfdas.meta["dt"]
-sos = signal.butter(4, [1, 20], btype="bandpass", fs=fs, output="sos")
-
-filtered = pd.DataFrame(
-    signal.sosfiltfilt(sos, dfdas.to_numpy(), axis=0),
-    index=dfdas.index, columns=dfdas.columns,
-)
-rms_per_channel = filtered.pow(2).mean().pow(0.5)
-```
-
-To reuse the package's own steps on this data, attach it to a processor. Steps that only need the data and its metadata, such as decimation or FK-filtering, then work directly:
-
-```python
-DAS = DASProcessor(global_params)
-DAS.dfdas = dfdas
-DAS.decimate_dfdas(factors=[2])
-DAS.fk_filter(vmin=1400, vmax=99999)
-```
-
-Steps that need event information (station coordinates, travel times, MiniSEED/StationXML headers, plots with phases) also need `DAS.event_info`, `DAS.filemeta`, `DAS.datetime_start`, `DAS.duration` and `DAS.channels`. For those, use approach A.
-
-### Other module-level tools
-
-These do not need a processor or an event, and can be imported from `das_processor`:
-
-| Function | Purpose |
-|---|---|
-| `save_to_DAS_file(dfdas, filepath)` | Write a `DASDataFrame` to an HDF5 file |
-| `detect_baleen_whales(stream, ...)` | Baleen whale call detector on an ObsPy `Stream` (see [Whale call detection](#whale-call-detection)) |
-| `get_coordinates(channel, global_params)`, `get_azimuth_dip(...)`, `clear_coords_cache()` | Channel coordinates from the coordinates CSV (read once and cached; edits to the file are noticed) |
-| `station_xml_creation(stream, global_params)` | Write a StationXML file for a `Stream` |
-
-## Whale call detection
-
-The detector finds baleen whale calls by smoothing the band-passed amplitude, taking peaks above a threshold, and confirming each peak by cross-correlating it with a call template. It works on an ObsPy `Stream` and can be used three ways.
-
-### As a process-chain step
-
-```python
-"WHALES_20260413": {
-    "start_time": "2026-04-13T06:00:00", "type": "whale", "window_in": 0, "window_duration": 600,
-    "GPS": True, "channel_ranges": "mseed_A", "DAS_data_path": "/mnt/DATA_dphi",
-    "process_chain": [
-        {"operation": "decimate_dfdas", "params": {"factors": [10]}},   # keep the rate well above 50 Hz
-        {"operation": "detect_whales", "params": {
-            "species": "fin",
-            "detection_mode": "auto",
-            "detection": {"band_detect": [15, 25], "thresh": 4.5},
-            "spectrogram": {"fmax": 40},
-        }},
-    ],
-},
-```
-
-The step uses the `Stream` that is already loaded (for example by an earlier `dfdas_to_mseed` step); otherwise it converts `DAS.dfdas` with `dfdas_to_mseed` first. With no data it logs a warning and does nothing. Settings are checked before any data is converted, so a mistake fails immediately; `detection` and `spectrogram` are dictionaries whose unknown keys raise an error that lists the valid ones.
-
-| Parameter | Meaning |
-|---|---|
-| `species` | `"blue"`, `"fin"`, `"humpback"`, `"sei"` or `"minke"`: selects the template file `<SPECIES>_<template_fs>Hz.txt` in the current folder |
-| `template`, `template_fs` | Path to a template file (one amplitude per line) instead of `species`, and its sampling rate in Hz (default 100). It is resampled to the data rate |
-| `detection_mode` | `"auto"` (default): the channel with the largest filtered peak. `"single"`: the channel `channel_idx`, a zero-based position in the stream. `"all"`: every channel (slow on a full cable) |
-| `detection` | `band_detect` (default `[15, 25]` Hz), `env_win` (0.2 s), `thresh` (4.5 times the median envelope), `min_dist` (8 s between peaks), `search_win_sec` (1 s), `corr_thresh` (0.15) |
-| `spectrogram` | `source` (`"raw"`), `fmin` (10), `fmax` (40), `nperseg`, `noverlap`, `nfft`, `dr`, `cmap` |
-| `report`, `plot`, `show`, `save_detections` | Log the summary (default on), draw and save the figure (on), display it (off, so batch runs do not stop), write the CSV (on) |
-
-Outputs, named per event and per window suffix (spaces in the event name become `_`):
-
-- `figures_path/<event>_whale-detections<suffix>.png`: the detection figure.
-- `csv_out_path/<event>_whale-detections<suffix>.csv`: one row per detection, with the columns `channel_idx, channel_label, time_s, datetime, sample, corr, shift_s, amp_max, signal_rms, noise_rms, snr`. The file is written, with only the header, even when nothing is detected.
-- The summary is written to the log (INFO).
-
-The result of the last run is kept as `DAS.whale_result`.
-
-### Interactively, on a processor
-
-```python
-DAS.baleen_whale_detector(species="fin", detection_mode="auto")
-```
-
-This uses or builds the stream in the same way, prints the summary, shows the figure and saves it as `Whale_detector.png` in the current folder. It is meant for exploring; use `detect_whales` in process chains, which names its files per event.
-
-### On any Stream
-
-```python
-from das_processor import detect_baleen_whales, DetectionParams
-
-result = detect_baleen_whales(
-    stream,                                   # an obspy Stream (or one Trace), without gaps
-    species="fin", detection_mode="all",
-    params=DetectionParams(band_detect=(15, 25), thresh=4.5),
-    plot=False, report=False,
-)
-for d in result.detections:
-    print(d["datetime"], d["channel_label"], f"corr={d['corr']:.2f}", f"snr={d['snr']:.1f}")
-```
-
-`result` is a `WhaleResult` with `detections` (dictionaries with `sample`, `time_s`, `datetime`, `corr`, `shift_s`, `amp_max`, `signal_rms`, `noise_rms`, `snr`, `channel_idx`, `channel_label`), `processed` (the per-channel working data) and `figure`. The stream is not modified.
-
-### Templates
-
-Only `FIN_100Hz.txt` is bundled. Copy it next to your script with:
-
-```python
-from das_processor import init_whale_templates
-init_whale_templates()                     # or init_whale_templates(prefixes="FIN")
-```
-
-For another species or sampling rate, pass your own file with `template="my_template.txt"`.
-
-## Output files and logs
-
-| What | Where |
-|---|---|
-| Cut event window (cache) | `<events_path>/<event>.hdf5`, written when `save_DFDAS` is `True`. On later runs this file is loaded instead of the raw data. To force a reload from raw data, call `DAS.load_event_data(event, replace_DAS=True)` |
-| MiniSEED | `path_params["MSEED_path"]`, or the event's `mseed_output_path` |
-| Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix |
-| Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
-| Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
-
-## Logging and verbosity
-
-All messages go through Python's `logging`. What you see on the console depends on `exec_params["verbose"]`:
-
-| `verbose` | Console shows |
-|---|---|
-| `False` / `0` (default) | progress, warnings and errors |
-| `True` / `1` | plus debug detail (parameters, per-step diagnostics) |
-| `2` | plus trace detail (for example one line per channel for coordinate lookups) |
-
-Warnings and errors are prefixed with their level. A log file, `DAS_processor_<YYYYmmdd_HHMMSS>.log`, is created in the current folder once per Python session and always receives debug-level messages from this package (not trace, and not other libraries' debug output).
-
-To integrate with your own logging, configure the logger named `das_processor`. If your application already has a console handler on the root logger, the package uses it instead of adding its own.
-
-## Troubleshooting
-
-**`ModuleNotFoundError: No module named 'sources'`**: the configuration files are not in the current folder. Run `das-processor init` there, or start Python from the folder that contains them.
-
-**`<event>: '<name>' does not exist in the defined channel_ranges`**: the event's `channel_ranges` value is not a key in `channel_ranges` in `defaults.py`.
-
-**`KeyError` on `station_coordinates[station]`**: `exec_params["station"]` is not defined in `station_coordinates`.
-
-**No files found / "Skipping event due to missing directories"**: the raw data folder must contain `YYYYMMDD` sub-folders. Check `DAS_data_path` in the event, or `experiment_path` in `path_params`, and that the dates cover the window.
-
-**`from das_processor import *` or `das-processor init` fails**: use a current version of the package; both had bugs in earlier versions (an unresolvable name in `__all__`, and a template file that was listed but not shipped).
-
-**`FileNotFoundError: Template file FIN_100Hz.txt not found`**: the whale template must be in the folder you run from. Run `init_whale_templates()` there, or pass `template="path/to/file.txt"`. Only the fin template is bundled; other species need your own file.
-
-**`ValueError: Unknown detection setting(s) ...`** (from `detect_whales`): a key in `detection` or `spectrogram` is misspelled; the message lists the valid ones.
-
-**A step does nothing**: parameters that the method does not accept are dropped without warning. Run the step by hand (approach A) to see its signature, or use `help(DASProcessor.<method>)`.
-
-## Development
-
-### Package layout
-
-```
-src/das_processor/
-    das_processor.py   DASProcessor (the processing pipeline) and process_events
-    das_io.py          HDF5 / DAS file I/O: DictFile, DASDataFrame, find_DAS_files, load_DAS_files
-    plotting.py        PlottingMixin: every plot_* method of DASProcessor
-    whale.py           baleen whale detection on ObsPy streams (usable without a processor)
-    coords.py          channel coordinates (cached CSV), geometry, station names, travel times
-    stationxml.py      StationXML creation
-    filters.py         decimation and anti-alias filters
-    scaling.py         int32 scaling for MiniSEED output
-    s3.py              download from S3
-    _log.py            logging setup
-    config.py, cli.py  `das-processor init` and the configuration helpers
-    templates/         defaults.py, sources.py and the bundled whale template
-tests/                 unit tests (not installed with the package)
-```
-
-`das_processor.das_processor` re-exports the names that used to be defined there, so existing imports keep working. `import das_processor` loads each module on first use, so `das-processor init` works without obspy or matplotlib installed.
-
-### Tests
-
-```bash
-python -m unittest discover -s tests      # about 6 seconds
-pytest tests                              # also works
-```
-
-The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py: the I/O boundaries are replaced by fakes, so they run quickly and without data files. See [`tests/README.md`](tests/README.md) for what is covered and how to add tests.
-
-## License and credits
-
-**Copyright © 2026 Afonso Loureiro / ARDITI** - Tools and Framework
-
-This project is licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)** - see the [LICENSE](LICENSE) file for details.
-
-The DAS file reading code is derived from [simpleDAS](https://github.com/ASN-Norway/simpleDAS) by ASN (GPL-3.0). The package also builds on [ObsPy](https://docs.obspy.org/), NumPy, SciPy, pandas and Matplotlib.
-
-## Funding
-This development was supported by the European Commission under the Horizon Europe programme, through the project SUBMERSE (https://submerse.eu/) (Grant Agreement No. 101095055), funded within the HORIZON-INFRA-2022-TECH-01 call.
+The package is found automatically (`src/das_processor`, next to this folder). To test another
+copy, or an installed one: `DAS_PACKAGE_DIR=/path/to/das_processor`. A source tree next to
+`tests/` always wins over an installed copy.
+
+Needs: Python 3.10+, numpy, scipy, pandas, matplotlib, sympy. `obspy`, `h5py` and `tqdm`
+are **not** needed: if they are missing, empty stand-ins are installed; if they are present they
+are simply not used by the tests (see below).
+
+## What is covered
+
+| File | Tests | Covers |
+|---|---:|---|
+| `test_das_io.py` | 48 | `load_DAS_files` (values, joining files, sample/channel selection, every sensitivity mode, integration, spikes, column labels, errors), legacy-metadata repair, `find_DAS_files` on real directory trees |
+| `test_whale.py` | 44 | detector on synthetic data with planted calls (all modes), settings and input validation, template cache, report and figure handling, `detect_whales` chain step |
+| `test_plotting.py` | 39 | numeric plot helpers, `plot_record_sections`, `plot_seismic_section`, `plot_seismic_enhanced` |
+| `test_processor_methods.py` | 26 | the real `DASProcessor` with only file access replaced: decimation history, `load_event_data`, `calculate_trim_times`, `delete_event_data` |
+| `test_process_events.py` | 20 | event modes, skipped events, S3 download, `run_process_chain` parameter injection, duplicate log lines |
+| `test_mseed.py` | 17 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes |
+| `test_stationxml.py` | 15 | response stages, shared objects, decimation stages, error cases |
+| `test_api.py` | 15 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on, and source-level checks that every `self.<name>` is defined and every call matches its definition |
+| `test_config.py` | 13 | `das-processor init`, template loading, whale templates, what the wheel will contain |
+| `test_coords.py` | 11 | coordinate cache (read once, edits noticed), azimuth, station names, coordinate degrading |
+| `test_filters_scaling.py` | 9 | int32 checks, FIR and Chebyshev design, zero-phase low-pass |
+| `test_logging.py` | 9 | console/file levels from `verbose`, TRACE level, handlers |
+
+## How they work
+
+The tests exercise the package's own logic and replace only what sits at the edge of the
+process. `fakes.py` provides stand-ins for ObsPy streams and traces (with a working
+cross-correlation), HDF5 files, recording matplotlib objects, TauP, and the StationXML classes.
+Each test patches the names the package module uses (`mock.patch.multiple(module, Stream=...)`),
+so the result is the same whether or not the real libraries are installed. Numerics (scipy
+filters, numpy, pandas) are always the real ones. `_support.py` finds the package and installs
+the stand-ins for missing third-party modules.
+
+## Why some tests use the real processor
+
+`test_process_events.py` and the plot tests replace `DASProcessor` or its helpers with fakes, which
+is fast but can hide a missing method. `test_processor_methods.py` and `test_mseed.py` run the real
+methods, and the static checks in `test_api.py` read the source: a method that is called but never
+defined (as `_reset_decimation_history` once was) fails them immediately.
+
+## Known issue pinned by a test
+
+`test_config.py` records that the template `sources.py` event `SUBSET` asks for the channel
+range `mseed_IRIS_ALL`, which the template `defaults.py` does not define
+(`KNOWN_UNDEFINED_RANGES`). Add the range or change the event, then empty that dictionary.
+
+## What they do not cover
+
+- Behaviour of the real `obspy`, `h5py`, TauP and S3: for that, add a few integration tests with
+  small real files (one HDF5 file, one MiniSEED round trip, one StationXML validation).
+- How the figures look. The plotting tests check what is drawn and saved, not the pixels.
+
+## Adding a test
+
+Put it in the file for the module, derive from the `...Case` base class there (it sets up the
+fakes), and prefer asserting a property of the result (a value, a file name, a call that was or was
+not made) over comparing against a stored output.
