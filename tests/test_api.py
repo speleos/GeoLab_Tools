@@ -88,6 +88,89 @@ class PackageRoot(unittest.TestCase):
         self.assertIsInstance(self.root.__version__, str)
 
 
+class StaticChecks(unittest.TestCase):
+    """Source-level checks for mistakes that only show up when a code path runs: a method used but
+    never defined (``_reset_decimation_history`` was), or a call that does not match its definition."""
+
+    @staticmethod
+    def parse(module):
+        return ast.parse(inspect.getsource(module))
+
+    def processor_classes(self):
+        classes = {}
+        for module, name in ((pkg.das_processor, "DASProcessor"), (pkg.plotting, "PlottingMixin")):
+            classes[name] = next(n for n in self.parse(module).body if isinstance(n, ast.ClassDef) and n.name == name)
+        return classes
+
+    def test_every_self_attribute_the_processor_uses_is_defined(self):
+        defined, used = set(), {}
+        for cls in self.processor_classes().values():
+            for node in cls.body:
+                if isinstance(node, ast.FunctionDef):
+                    defined.add(node.name)
+                elif isinstance(node, ast.Assign):
+                    defined.update(t.id for t in node.targets if isinstance(t, ast.Name))
+            for node in ast.walk(cls):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+                    if isinstance(node.ctx, ast.Store):
+                        defined.add(node.attr)
+                    else:
+                        used.setdefault(node.attr, []).append(node.lineno)
+        self.assertEqual({k: v for k, v in used.items() if k not in defined}, {},
+                         "self.<name> is used but never defined or assigned")
+
+    def test_calls_to_processor_methods_and_package_functions_match_their_signatures(self):
+        def signature(f):
+            a = f.args
+            positional = [x.arg for x in a.posonlyargs + a.args]
+            required = positional[:len(positional) - len(a.defaults)] if a.defaults else positional
+            kwonly_required = [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is None]
+            return dict(pos=positional, kwonly=[x.arg for x in a.kwonlyargs], required=required,
+                        kwreq=kwonly_required, var=a.vararg is not None, kw=a.kwarg is not None)
+
+        methods = {}
+        for cls in self.processor_classes().values():
+            for f in cls.body:
+                if isinstance(f, ast.FunctionDef):
+                    s = signature(f)
+                    if not any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in f.decorator_list):
+                        s["pos"], s["required"] = s["pos"][1:], s["required"][1:]
+                    methods[f.name] = s
+        modules = [pkg.das_processor, pkg.das_io, pkg.coords, pkg.stationxml, pkg.filters, pkg.s3,
+                   pkg.scaling, pkg.whale, pkg.plotting]
+        functions = {}
+        for module in modules:
+            for f in self.parse(module).body:
+                if isinstance(f, ast.FunctionDef):
+                    functions.setdefault(f.name, []).append(signature(f))
+        problems = []
+
+        def check(call, s, label, module):
+            if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+                return
+            given = set(s["pos"][:len(call.args)]) | {k.arg for k in call.keywords}
+            if not s["var"] and len(call.args) > len(s["pos"]):
+                problems.append(f"{module.__name__}:{call.lineno} {label}: too many positional arguments")
+            for k in call.keywords:
+                if k.arg not in s["pos"] and k.arg not in s["kwonly"] and not s["kw"]:
+                    problems.append(f"{module.__name__}:{call.lineno} {label}: unexpected keyword {k.arg!r}")
+            missing = [r for r in s["required"] if r not in given] + [r for r in s["kwreq"] if r not in {k.arg for k in call.keywords}]
+            if missing and not s["var"]:
+                problems.append(f"{module.__name__}:{call.lineno} {label}: missing {missing}")
+
+        for module in modules:
+            for node in ast.walk(self.parse(module)):
+                if not isinstance(node, ast.Call):
+                    continue
+                f = node.func
+                if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "DAS") \
+                        and f.attr in methods and module in (pkg.das_processor, pkg.plotting):
+                    check(node, methods[f.attr], f"{f.value.id}.{f.attr}", module)
+                elif isinstance(f, ast.Name) and len(functions.get(f.id, [])) == 1:
+                    check(node, functions[f.id][0], f.id, module)
+        self.assertEqual(problems, [])
+
+
 class ReExports(unittest.TestCase):
     def test_moved_names_are_importable_from_das_processor(self):
         for module, names in MOVED_PUBLIC_NAMES.items():

@@ -17,7 +17,21 @@ class FakeUTC:
     """UTCDateTime reduced to float seconds: supports +/- seconds or timedelta and comparison."""
 
     def __init__(self, value: Any = 0.0):
-        self.v = value.v if isinstance(value, FakeUTC) else float(value)
+        if isinstance(value, FakeUTC):
+            self.v = value.v
+        elif isinstance(value, dt.datetime):
+            self.v = value.replace(tzinfo=dt.timezone.utc).timestamp()
+        elif isinstance(value, str):
+            try:
+                self.v = float(value)
+            except ValueError:                     # "2026-04-12 08:30:00.0", "2026-04-13T00:00:00"
+                self.v = dt.datetime.fromisoformat(value).replace(tzinfo=dt.timezone.utc).timestamp()
+        else:
+            self.v = float(value)
+
+    @property
+    def datetime(self) -> dt.datetime:
+        return dt.datetime.fromtimestamp(self.v, dt.timezone.utc).replace(tzinfo=None)
 
     def _n(self, other):
         if isinstance(other, FakeUTC):

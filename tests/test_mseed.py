@@ -30,9 +30,6 @@ class Converter(unittest.TestCase):
             def __init__(self):
                 pass
 
-            def _reset_decimation_history(self, domain=None):
-                owner.calls.append(("reset", domain))
-
             def get_current_params(self):
                 owner.calls.append(("params",))
                 return {"current": True}
@@ -69,6 +66,7 @@ class Converter(unittest.TestCase):
         p.trace_header = {"XX": dict(NETWORK)}
         p.network = "XX"
         p.stationxml_params = {}
+        p.dfdas_decimation_steps = []
         p.dfdas = frame
         p.mseed_stream = None
         return p
@@ -111,9 +109,24 @@ class Conversion(Converter):
         self.assertTrue(logs.has("No data loaded", "WARNING"))
         self.assertIsNone(p.mseed_stream)
 
-    def test_decimation_history_for_the_stream_is_reset(self):
-        self.convert()
-        self.assertIn(("reset", "stream"), self.calls)
+    def test_the_dataframe_decimation_history_survives_the_conversion(self):
+        """The new stream is built from decimated data, so the StationXML needs those steps.
+        (The real history helper runs here: it used to be missing, and a fake hid that.)"""
+        step = dict(factor=5, input_sampling_rate=1000.0)
+        p = self.processor(das_frame())
+        p.dfdas_decimation_steps = [step]
+        old = p.mseed_stream = FakeStream()                       # a stream that was never decimated
+        stream = p.dfdas_to_mseed("EV 1")
+        self.assertIsNot(stream, old)
+        self.assertEqual(p.get_decimation_steps(), [step])
+
+    def test_converting_twice_does_not_touch_the_old_streams_history(self):
+        p = self.processor(das_frame())
+        first = p.dfdas_to_mseed("EV 1")
+        first.decimation_steps = [dict(factor=2, input_sampling_rate=500.0)]
+        second = p.dfdas_to_mseed("EV 1")
+        self.assertEqual(first.decimation_steps, [dict(factor=2, input_sampling_rate=500.0)])
+        self.assertEqual(getattr(second, "decimation_steps", []), [])
 
     def test_current_params_are_built_once_not_per_channel(self):
         self.convert(das_frame(n_ch=40))
