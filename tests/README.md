@@ -1,6 +1,6 @@
 # Tests
 
-237 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+266 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
 `src/`, so they are not installed with the package (they are included in the source
 distribution).
 
@@ -25,10 +25,11 @@ are simply not used by the tests (see below).
 | `test_das_io.py` | 48 | `load_DAS_files` (values, joining files, sample/channel selection, every sensitivity mode, integration, spikes, column labels, errors), legacy-metadata repair, `find_DAS_files` on real directory trees |
 | `test_whale.py` | 44 | detector on synthetic data with planted calls (all modes), settings and input validation, template cache, report and figure handling, `detect_whales` chain step |
 | `test_plotting.py` | 39 | numeric plot helpers, `plot_record_sections`, `plot_seismic_section`, `plot_seismic_enhanced` |
+| `test_processor_methods.py` | 26 | the real `DASProcessor` with only file access replaced: decimation history, `load_event_data`, `calculate_trim_times`, `delete_event_data` |
 | `test_process_events.py` | 20 | event modes, skipped events, S3 download, `run_process_chain` parameter injection, duplicate log lines |
-| `test_mseed.py` | 16 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes |
+| `test_mseed.py` | 17 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes |
 | `test_stationxml.py` | 15 | response stages, shared objects, decimation stages, error cases |
-| `test_api.py` | 13 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on |
+| `test_api.py` | 15 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on, and source-level checks that every `self.<name>` is defined and every call matches its definition |
 | `test_config.py` | 13 | `das-processor init`, template loading, whale templates, what the wheel will contain |
 | `test_coords.py` | 11 | coordinate cache (read once, edits noticed), azimuth, station names, coordinate degrading |
 | `test_filters_scaling.py` | 9 | int32 checks, FIR and Chebyshev design, zero-phase low-pass |
@@ -43,6 +44,13 @@ Each test patches the names the package module uses (`mock.patch.multiple(module
 so the result is the same whether or not the real libraries are installed. Numerics (scipy
 filters, numpy, pandas) are always the real ones. `_support.py` finds the package and installs
 the stand-ins for missing third-party modules.
+
+## Why some tests use the real processor
+
+`test_process_events.py` and the plot tests replace `DASProcessor` or its helpers with fakes, which
+is fast but can hide a missing method. `test_processor_methods.py` and `test_mseed.py` run the real
+methods, and the static checks in `test_api.py` read the source: a method that is called but never
+defined (as `_reset_decimation_history` once was) fails them immediately.
 
 ## Known issue pinned by a test
 
