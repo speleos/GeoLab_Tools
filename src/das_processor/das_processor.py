@@ -408,11 +408,20 @@ class DASProcessor(PlottingMixin):
                                   "decimation_steps": self.get_decimation_steps()},
         }
 
-    def _reset_decimation_history(self, domain=None):
-        """Drop recorded steps."""
-        self.dfdas_decimation_steps    
-        if self.mseed_stream is not None:
-            self.mseed_stream.decimation_steps.clear()
+    def _reset_decimation_history(self, domain: str) -> None:
+        """Forget the decimation steps recorded for ``domain``.
+ 
+        ``"dfdas"``: the steps applied to ``self.dfdas``; they are kept until new data
+        is loaded, which is when this is called.
+        ``"stream"``: the steps applied to the MiniSEED stream. They are stored on the
+        stream itself (``stream.decimation_steps``) and go with it, and
+        ``dfdas_to_mseed`` builds a new Stream, so there is nothing to clear: an
+        existing stream keeps the history that describes it.
+        """
+        if domain == "dfdas":
+            self.dfdas_decimation_steps = []
+        elif domain != "stream":
+            raise ValueError(f"domain must be 'dfdas' or 'stream', got {domain!r}")
     
     @contextmanager
     def temporary_event_paths(self, event_name):
