@@ -176,6 +176,7 @@ def _validate_seismic_event_fields(
                 f"{', '.join(missing_fields)}."
             )
 
+
         
 
 
@@ -393,6 +394,21 @@ class DASProcessor(PlottingMixin):
         if self.mseed_stream is not None else [])
         return list(self.dfdas_decimation_steps) + list(st_steps)
     
+    def _reset_decimation_history(self, domain: str) -> None:
+        """Forget the decimation steps recorded for ``domain``.
+
+        ``"dfdas"``: the steps applied to ``self.dfdas``; they are kept until new data
+        is loaded, which is when this is called.
+        ``"stream"``: the steps applied to the MiniSEED stream. They are stored on the
+        stream itself (``stream.decimation_steps``) and go with it, and
+        ``dfdas_to_mseed`` builds a new Stream, so there is nothing to clear: an
+        existing stream keeps the history that describes it.
+        """
+        if domain == "dfdas":
+            self.dfdas_decimation_steps = []
+        elif domain != "stream":
+            raise ValueError(f"domain must be 'dfdas' or 'stream', got {domain!r}")
+
     def get_current_params(self) -> dict[str, Any]:
         """Returns the internal state in the old dictionary format for compatibility."""
         return {
@@ -407,21 +423,6 @@ class DASProcessor(PlottingMixin):
             'stationxml_params': {**self.stationxml_params,
                                   "decimation_steps": self.get_decimation_steps()},
         }
-
-    def _reset_decimation_history(self, domain: str) -> None:
-        """Forget the decimation steps recorded for ``domain``.
- 
-        ``"dfdas"``: the steps applied to ``self.dfdas``; they are kept until new data
-        is loaded, which is when this is called.
-        ``"stream"``: the steps applied to the MiniSEED stream. They are stored on the
-        stream itself (``stream.decimation_steps``) and go with it, and
-        ``dfdas_to_mseed`` builds a new Stream, so there is nothing to clear: an
-        existing stream keeps the history that describes it.
-        """
-        if domain == "dfdas":
-            self.dfdas_decimation_steps = []
-        elif domain != "stream":
-            raise ValueError(f"domain must be 'dfdas' or 'stream', got {domain!r}")
     
     @contextmanager
     def temporary_event_paths(self, event_name):
@@ -580,25 +581,29 @@ class DASProcessor(PlottingMixin):
         return False
 
     def delete_event_data(self, event, dry_run=True):
-        """Delete raw DAS files overlapping the event's configured time range."""
+        """Delete raw DAS files overlapping the event's configured time range.
 
-        start_time=UTCDateTime(self.event_info.get("start_time")),
-
-        if self.event_info.get("end_time") is None and self.event_info.get("duration") is not None:
-            duration_event = self.event_info.get("duration")
-            if not isinstance(duration_event, (int, float)):
-                raise ValueError(f"Event {event!r} has an invalid 'duration' value.")
-            end_time = start_time + datetime.timedelta(seconds=duration_event)    
-        else:
-            end_time = UTCDateTime(self.event_info.get("end_time"))
-        
-        if start_time is None or end_time is None:
+        The range is ``start_time`` plus either ``end_time`` or a ``duration`` in seconds
+        (``window_duration`` is accepted too). With ``dry_run`` (the default) the files are
+        only listed. Returns ``[]`` when no file overlaps the range.
+        """
+        info = self.event_info
+        duration_event = info.get("duration", info.get("window_duration"))
+        if info.get("start_time") is None or (info.get("end_time") is None and duration_event is None):
             raise ValueError(
                 f"Event {event!r} must define both 'start_time' and 'end_time' or 'start_time' and 'duration' "
                 "to delete its DAS data."
             )
 
-        duration = (end_time - start_time).total_seconds()
+        start_time = UTCDateTime(info["start_time"])
+        if info.get("end_time") is None:
+            if not isinstance(duration_event, (int, float)):
+                raise ValueError(f"Event {event!r} has an invalid 'duration' value.")
+            end_time = start_time + datetime.timedelta(seconds=duration_event)
+        else:
+            end_time = UTCDateTime(info["end_time"])
+
+        duration = end_time - start_time          # UTCDateTime - UTCDateTime is a float (seconds)
         if duration <= 0:
             raise ValueError(f"Event {event!r} has an invalid time range.")
 
@@ -608,15 +613,13 @@ class DASProcessor(PlottingMixin):
 
         files, _, _ = find_DAS_files(
             experiment_path,
-            start=start_time,
+            start=start_time.datetime,       # find_DAS_files works with datetime objects
             duration=duration,
             show_header_info=self.exec_params.get("verbose", False),
             load_file_from_start=False,
         )
 
-        warning = f"WARNING: deleting raw DAS data for event {event}."
-        logger.warning("%s", warning)
-        logger.warning(warning)
+        logger.warning(f"WARNING: deleting raw DAS data for event {event}.")
         logger.info(f"Deletion summary:\n"
             f"  Time range: {start_time} to {end_time}\n"
             f"  Experiment path: {experiment_path}\n"
@@ -633,9 +636,7 @@ class DASProcessor(PlottingMixin):
         else:
             for filepath in files:
                 os.remove(filepath)
-            message=f"Deleted {len(files)} DAS files for event {event}."
-            logger.info("%s", message)
-            logger.info(message)
+            logger.info(f"Deleted {len(files)} DAS files for event {event}.")
 
         return
 
@@ -800,9 +801,8 @@ class DASProcessor(PlottingMixin):
             station = ep.get("station")
 
         if einfo.get("window_duration") is None:
-            end_time = einfo.get("end_time")
-            start_time = einfo.get("start_time")
-            einfo["window_duration"] = (end_time - start_time).total_seconds()
+            # the times are strings in sources.py; UTCDateTime - UTCDateTime is seconds
+            einfo["window_duration"] = UTCDateTime(einfo.get("end_time")) - UTCDateTime(einfo.get("start_time"))
             logger.warning(f"`window_duration` was not set for {event}. Calculated from `start_time` and `end_time`.")
 
         if self.roi_step is None:
@@ -832,6 +832,7 @@ class DASProcessor(PlottingMixin):
         # Logic for Seismic vs Other types
         if einfo.get("type", "").startswith('seismic'):
             self.figsize = (10, 3)
+            # Assuming get_travel_times is an external helper
             arrivals_p, arrivals_s = get_travel_times(
                 event, 
                 self.get_current_params(), # Helper to package params if needed
