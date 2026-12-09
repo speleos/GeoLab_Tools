@@ -1,6 +1,6 @@
 # Tests
 
-266 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+278 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
 `src/`, so they are not installed with the package (they are included in the source
 distribution).
 
@@ -24,7 +24,7 @@ are simply not used by the tests (see below).
 |---|---:|---|
 | `test_das_io.py` | 48 | `load_DAS_files` (values, joining files, sample/channel selection, every sensitivity mode, integration, spikes, column labels, errors), legacy-metadata repair, `find_DAS_files` on real directory trees |
 | `test_whale.py` | 44 | detector on synthetic data with planted calls (all modes), settings and input validation, template cache, report and figure handling, `detect_whales` chain step |
-| `test_plotting.py` | 39 | numeric plot helpers, `plot_record_sections`, `plot_seismic_section`, `plot_seismic_enhanced` |
+| `test_plotting.py` | 51 | numeric plot helpers, `plot_record_sections` (including where the phase curves are drawn), `plot_seismic_section`, `plot_seismic_enhanced` |
 | `test_processor_methods.py` | 26 | the real `DASProcessor` with only file access replaced: decimation history, `load_event_data`, `calculate_trim_times`, `delete_event_data` |
 | `test_process_events.py` | 20 | event modes, skipped events, S3 download, `run_process_chain` parameter injection, duplicate log lines |
 | `test_mseed.py` | 17 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes |

@@ -165,6 +165,9 @@ class Rec:
 
     def __init__(self, name: str, recorder: Recorder):
         self._n, self._r, self._c, self._p = name, recorder, {}, {}
+        self._axes: list = []                                   # what ``fig.axes`` returns
+        self._artists = {"lines": [], "collections": [], "patches": []}
+        self.labels = {"x": "", "y": ""}                        # what get_xlabel/get_ylabel return
 
     def __repr__(self):
         return self._n
@@ -174,11 +177,20 @@ class Rec:
             raise AttributeError(attr)
         if attr in self.PROPS:
             return self._p.setdefault(attr, Rec(f"{self._n}.{attr}", self._r))
+        if attr == "axes":
+            return self._axes
+        if attr in self._artists:
+            return self._artists[attr]
+        if attr in ("get_xlabel", "get_ylabel"):
+            return lambda: self.labels[attr[4]]
 
         def call(*args, **kwargs):
             self._r.calls.append(Call(f"{self._n}.{attr}", args, kwargs))
             self._c[attr] = self._c.get(attr, 0) + 1
-            return Rec(f"{self._n}.{attr}#{self._c[attr]}", self._r)
+            child = Rec(f"{self._n}.{attr}#{self._c[attr]}", self._r)
+            if attr == "add_subplot":
+                self._axes.append(child)
+            return child
         return call
 
     def __getitem__(self, key):

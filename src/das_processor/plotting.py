@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import re
 import subprocess
 import warnings
 from typing import Any, NamedTuple
@@ -1357,22 +1358,58 @@ class PlottingMixin:
                     offset_traveltime_arrival[arrival.name].append([distance_km, arrival.time])
         return offset_traveltime_arrival
 
+    @staticmethod
+    def _artist_count(ax):
+        return len(ax.lines) + len(ax.collections) + len(ax.patches)
+
+    @classmethod
+    def _find_section_axes(cls, fig, fallback, before):
+        """The axes ObsPy drew the section on: the one that gained the most artists
+        (ObsPy may reuse the axes it is given, add its own, or draw on another), else ``fallback``."""
+        best, best_gain = fallback, 0
+        for ax in fig.axes:
+            gain = cls._artist_count(ax) - before.get(id(ax), 0)
+            if gain > best_gain:
+                best, best_gain = ax, gain
+        return best
+
+    @staticmethod
+    def _offset_scale(ax):
+        """Factor from km (what the phase curves use) to the unit of the section's distance axis:
+        1000 when ObsPy labelled that axis in metres, else 1."""
+        return 1000.0 if re.search(r"\[\s*m\s*\]", ax.get_xlabel().lower()) else 1.0
+
     def _draw_cable_section(self, fig, ax0, ax_side, st_every_other, event,
                             offset_traveltime_arrival, time_delta, local):
-        """Plot the cable section on ``ax0`` and overlay the phase curves.
+        """Plot the cable section and overlay the phase curves on the axes it was drawn on.
 
-        ``ax_side`` is the first side panel (or None); it shares ``ax0``'s time axis.
+        In these sections distance is always the horizontal axis (x) and time always the
+        vertical axis (y, increasing downwards). The phase curves are drawn the same way:
+        distance on x, time on y, on a twin axes that shares the section's y axis.
+        ``ax0`` is the axes created for the section; ``ax_side`` is the first side panel
+        (or None), which shares the time axis. The curves go on the axes ObsPy actually drew
+        the traces on, which is ``ax0`` unless ObsPy used another one.
         """
+        before = {id(a): self._artist_count(a) for a in fig.axes}
         if self.exec_params.get("plot_section_colour"):
             st_every_other.plot(fig=fig, type='section', norm_method="trace", time_down=True, orientation='vertical', linewidth=0.1, fillcolors=('blue', 'red'), scale=2.5, dpi=900)
         else:
             st_every_other.plot(fig=fig, type='section', norm_method="trace", time_down=True, orientation='vertical', linewidth=0.1, scale=1.5, dpi=900)
 
-        ax0.set_title(f'{event} M{str(self.sources.get(event, {}).get("magnitude"))}')
-        ax3 = ax0.twinx()
-        ax3.sharey(ax0)
+        section = self._find_section_axes(fig, ax0, before)
+        offset_scale = self._offset_scale(section)
+        logger.debug("Section drawn on %s axes (xlabel=%r, ylabel=%r), offset scale x%g",
+                     "the expected" if section is ax0 else "a different", section.get_xlabel(),
+                     section.get_ylabel(), offset_scale)
+        if section is not ax0:
+            logger.warning("ObsPy drew the section on a different axes than the one created for it; "
+                           "the phase curves are overlaid on the axes that holds the traces.")
+
+        section.set_title(f'{event} M{str(self.sources.get(event, {}).get("magnitude"))}')
+        overlay = section.twinx()
+        overlay.sharey(section)
         if ax_side is not None:
-            ax_side.sharey(ax0)
+            ax_side.sharey(section)
             yticklabels = ax_side.get_yticklabels()
             plt.setp(yticklabels, visible=False)
         prev = 0
@@ -1381,13 +1418,13 @@ class PlottingMixin:
         logger.debug("%s %s %s", "LABEL SPACE:", local, label_space)
 
         for name, data in offset_traveltime_arrival.items():
-            x = [point[0] for point in data]
-            y = [point[1] for point in data]
-            ax3.plot(x, y, linestyle='-', linewidth=.5, color='red')
+            x = [point[0] * offset_scale for point in data]       # distance on the horizontal axis
+            y = [point[1] for point in data]                      # time on the vertical axis
+            overlay.plot(x, y, linestyle='-', linewidth=.5, color='red')
             annot = annot + " " + name
             first_point = data[0]
             if first_point[1] > prev + label_space and first_point[1] < time_delta:
-                ax3.annotate(annot, xy=(first_point[0], first_point[1]), textcoords="offset points", xytext=(-5, 0), ha='center', fontsize=8)
+                overlay.annotate(annot, xy=(first_point[0] * offset_scale, first_point[1]), textcoords="offset points", xytext=(-5, 0), ha='center', fontsize=8)
                 annot = ""
             prev = first_point[1]
 

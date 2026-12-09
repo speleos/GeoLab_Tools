@@ -176,6 +176,8 @@ class PlotCase(unittest.TestCase):
 
             def plot(self, *a, **k):
                 self._c("plot", *a, **k)
+                if owner.obspy_draws is not None:                       # simulate what ObsPy does to the figure
+                    owner.obspy_draws(k["fig"])
 
             def trim(self, *a, **k):
                 self._c("trim", *a, **k)
@@ -238,6 +240,7 @@ class PlotCase(unittest.TestCase):
         self.land = lambda: PlotStream([_trace("LAND", c, t0=1000.0, t1=1300.0, amp=7.0) for c in ("HHZ", "HHN", "HHE")])
         self.land_download = None
         self.land_raises = False
+        self.obspy_draws = None
 
     # -- builders
     def das(self, n):
@@ -347,10 +350,19 @@ class RecordSection(PlotCase):
         self.assertIn("EV1_record-section_w1", name)
         self.assertIn("LAND-HHZ", name)
 
-    def test_stacks_are_added_as_side_panels(self):
-        self.processor(plot_stack=True).plot_record_sections(event="EV1")
+    def test_stacks_are_added_as_side_panels_next_to_the_land_station(self):
+        self.processor(plot_land_station=True, plot_stack=True).plot_record_sections(event="EV1")
         self.assertEqual(len(self.rec.named("stream.stack")), 4)
+        self.assertIn("LAND-HHZ", self.saved()[0])
         self.assertIn("DAS-", self.saved()[0])
+
+    def test_plot_stack_has_no_effect_without_plot_land_station(self):
+        """Current behaviour: the side panels are only built when the land station is plotted.
+        (If stacks alone should work, move the stacking in plot_record_sections out of the
+        ``if ep.get("plot_land_station")`` block and change this test.)"""
+        self.processor(plot_stack=True).plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("stream.stack"), [])
+        self.assertNotIn("DAS-", self.saved()[0])
 
     def test_colour_option_changes_the_section_style(self):
         self.processor(plot_section_colour=True).plot_record_sections(event="EV1")
@@ -395,16 +407,136 @@ class RecordSection(PlotCase):
         self.assertTrue(self.saved())
         self.assertTrue(self.logs.has("EIDA download attempt failed", "ERROR"))
 
-    def test_regression_land_off_stack_off_but_the_download_returns_data(self):
+    def test_without_the_land_station_no_land_data_is_looked_for(self):
+        """The EIDA download used to be attempted even with plot_land_station off."""
         self.land_download = self.PlotStream([_trace("LAND", c, t0=1000.0, t1=1300.0) for c in ("HHZ", "HHN", "HHE")])
         self.processor().plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("download"), [])
         self.assertTrue(self.saved())
+        self.assertNotIn("LAND", self.saved()[0])
 
     def test_phase_curves_are_overlaid_on_the_cable_section(self):
         self.processor().plot_record_sections(event="EV1")
-        curves = [c for c in self.rec.calls if "twinx" in c.name and c.name.endswith(".plot")]
+        curves = [c for c in self.rec.calls if "twin" in c.name and c.name.endswith(".plot")]
         self.assertGreaterEqual(len(curves), 3)                       # one curve per phase
         self.assertTrue(all(c.kwargs.get("color") == "red" for c in curves))
+        self.assertTrue(all("twinx" in c.name for c in curves), "time is vertical: the overlay shares the y axis")
+        x, y = curves[0].args
+        self.assertTrue(all(x[i] <= x[i + 1] for i in range(len(x) - 1)), "x is distance along the cable")
+
+
+class OffsetScale(unittest.TestCase):
+    """The only thing read from ObsPy's labels: whether the distance axis is in metres."""
+
+    @staticmethod
+    def axes(xlabel, ylabel):
+        return type("Ax", (), dict(get_xlabel=lambda self: xlabel, get_ylabel=lambda self: ylabel))()
+
+    def test_scale(self):
+        scale = pl.PlottingMixin._offset_scale
+        self.assertEqual(scale(self.axes("Offset [km]", "Time [s]")), 1.0)
+        self.assertEqual(scale(self.axes("Offset [m]", "Time [s]")), 1000.0)
+        self.assertEqual(scale(self.axes("Distance [ m ]", "")), 1000.0)
+        self.assertEqual(scale(self.axes("", "")), 1.0)
+        self.assertEqual(scale(self.axes("Distance [deg]", "Time [s]")), 1.0)
+
+
+class SectionOverlay(PlotCase):
+    """The phase curves follow what ObsPy actually drew (axes, time axis, units)."""
+
+    def setUp(self):
+        super().setUp()
+        self.distances_km = [0.01 * i for i in range(60)]                # the DAS traces: 10 m apart
+
+    def section(self, draw, **ep):
+        self.obspy_draws = draw
+        p = self.processor(**ep)
+        self.n_das = 60
+        p.plot_record_sections(event="EV1")
+
+    def curves(self):
+        return [c for c in self.rec.calls if c.name.endswith(".plot") and c.kwargs.get("color") == "red"]
+
+    @staticmethod
+    def on(index, xlabel="Offset [km]", ylabel="Time [s]", artists=5):
+        def draw(fig):
+            ax = fig.axes[index]
+            ax.lines.extend([object()] * artists)
+            ax.labels = {"x": xlabel, "y": ylabel}
+        return draw
+
+    def assertTimeVertical(self, curves):
+        """Distance on the horizontal axis (x), time on the vertical axis (y), sharing the section's y."""
+        self.assertTrue(curves)
+        self.assertTrue(all("twinx" in c.name and "twiny" not in c.name for c in curves))
+        x, y = curves[0].args
+        np.testing.assert_allclose(x, self.distances_km, atol=1e-9)             # distance on x
+        self.assertTrue(all(5 < t < 200 for t in y), "time (seconds) on y")
+        self.assertTrue(any(c.name.endswith(".sharey") for c in self.rec.calls))
+        self.assertFalse(any(c.name.endswith(".sharex") for c in self.rec.calls))
+
+    def test_distance_is_on_x_and_time_on_y(self):
+        self.section(self.on(-1))
+        self.assertTimeVertical(self.curves())
+
+    def test_that_is_also_the_default_when_obspy_sets_no_labels(self):
+        self.section(self.on(-1, xlabel="", ylabel=""))
+        self.assertTimeVertical(self.curves())
+
+    def test_time_stays_vertical_even_if_the_labels_say_otherwise(self):
+        """In these sections time is always the vertical axis; labels never move it."""
+        self.section(self.on(-1, xlabel="Time [s]", ylabel="Offset [km]"))
+        self.assertTimeVertical(self.curves())
+
+    def test_an_offset_axis_in_metres_scales_the_curves(self):
+        self.section(self.on(-1, xlabel="Offset [m]"))
+        x, y = self.curves()[0].args
+        np.testing.assert_allclose(x, np.array(self.distances_km) * 1000, atol=1e-6)
+        self.assertTrue(all(5 < t < 200 for t in y), "time is not scaled")
+
+    def test_annotations_have_distance_first_and_time_second(self):
+        self.section(self.on(-1))
+        notes = [c for c in self.rec.calls if c.name.endswith(".annotate")]
+        self.assertTrue(notes)
+        for c in notes:
+            distance, time_s = c.kwargs["xy"]
+            self.assertLess(distance, 1.0)
+            self.assertGreater(time_s, 5)
+
+    def test_when_obspy_adds_its_own_axes_the_curves_go_on_those(self):
+        def draw(fig):
+            extra = fig.add_subplot("ObsPy's own axes")
+            extra.lines.extend([object()] * 5)
+            extra.labels = {"x": "Offset [km]", "y": "Time [s]"}
+            draw.axes = extra
+        self.section(draw)
+        extra = draw.axes
+        self.assertTrue(all(c.name.startswith(extra._n + ".twinx") for c in self.curves()))
+        self.assertTrue(any(c.name == extra._n + ".set_title" for c in self.rec.calls))
+        self.assertTrue(self.logs.has("different axes", "WARNING"))
+
+    def test_when_obspy_draws_on_a_side_panel_the_curves_follow_it(self):
+        self.section(self.on(0), plot_land_station=True)            # fig.axes[0] is the first side panel
+        panel = self.plt.fig.axes[0]
+        self.assertTrue(all(c.name.startswith(panel._n + ".twinx") for c in self.curves()))
+        self.assertTrue(self.logs.has("different axes", "WARNING"))
+
+    def test_without_any_new_artists_the_expected_axes_are_used(self):
+        self.section(None)
+        ax0 = self.plt.fig.axes[-1]
+        self.assertTrue(all(c.name.startswith(ax0._n + ".twinx") for c in self.curves()))
+        self.assertTimeVertical(self.curves())
+        self.assertFalse(self.logs.has("different axes", "WARNING"))
+
+    def test_the_side_panel_shares_the_time_axis(self):
+        self.section(self.on(-1), plot_land_station=True)
+        shared = [c for c in self.rec.calls if c.name.endswith(".sharey") and "twin" not in c.name]
+        self.assertEqual(len(shared), 1)                                       # the first side panel
+        self.assertTrue(self.rec.named("plt.setp"), "its duplicate time labels are hidden")
+
+    def test_the_layout_that_was_found_is_logged_for_diagnosis(self):
+        self.section(self.on(-1, xlabel="Offset [m]"))
+        self.assertTrue(self.logs.has("Section drawn on the expected axes (xlabel='Offset [m]', ylabel='Time [s]'), offset scale x1000", "DEBUG"))
 
 
 class SeismicSection(PlotCase):

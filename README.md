@@ -165,7 +165,7 @@ Commonly used operations:
 | `plot_spectrogram` | `freq_type` | Spectrogram plots |
 | `calculate_hilbert_envelope` | `params` | Envelope calculation and plot |
 | `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
-| `plot_record_sections` | `dataset` | Combined record sections (with land station and/or stacks) |
+| `plot_record_sections` | `dataset` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces |
 | `detect_whales` | `species`, `template`, `detection_mode`, `detection`, `spectrogram`, ... | Baleen whale call detection; see [Whale call detection](#whale-call-detection) |
 | `download_waveform_data` | `station_code`, `starttime`, `endtime`, `network`, `channel`, ... | Download land-station waveforms from an EIDA node |
 
@@ -499,6 +499,8 @@ To integrate with your own logging, configure the logger named `das_processor`. 
 **`FileNotFoundError: Template file FIN_100Hz.txt not found`**: the whale template must be in the folder you run from. Run `init_whale_templates()` there, or pass `template="path/to/file.txt"`. Only the fin template is bundled; other species need your own file.
 
 **`ValueError: Unknown detection setting(s) ...`** (from `detect_whales`): a key in `detection` or `spectrogram` is misspelled; the message lists the valid ones.
+
+**The phase curves in a record section are in the wrong place**: in these sections distance is always the horizontal axis and time always the vertical one (increasing downwards), and the phase curves are drawn the same way, on the axes ObsPy drew the traces on (offsets in metres are scaled to match). Set `exec_params["verbose"] = 1` and look for the line `Section drawn on ... axes (xlabel=..., ylabel=...)`: it shows which axes were used and the offset scale. If the curves are still wrong, send that line together with a picture of the figure.
 
 **A step does nothing**: parameters that the method does not accept are dropped without warning. Run the step by hand (approach A) to see its signature, or use `help(DASProcessor.<method>)`.
 
