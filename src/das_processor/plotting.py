@@ -1381,8 +1381,8 @@ class PlottingMixin:
         logger.debug("%s %s %s", "LABEL SPACE:", local, label_space)
 
         for name, data in offset_traveltime_arrival.items():
-            x = [point[0] for point in data]
-            y = [point[1] for point in data]
+            x = [point[1] for point in data]
+            y = [point[0] for point in data]
             ax3.plot(x, y, linestyle='-', linewidth=.5, color='red')
             annot = annot + " " + name
             first_point = data[0]
