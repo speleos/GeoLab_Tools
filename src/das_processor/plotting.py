@@ -1339,7 +1339,7 @@ class PlottingMixin:
                 phase_list=self._RECORD_PHASES,
                 ray_param_tol=0.1)
 
-            logger.debug(f'{arrivals[0]} at {tr.stats.distance}')
+            logger.debug(f'{arrivals[:]} at {tr.stats.distance} m  offset.')
             # The window start is only needed for the P offset here
             pdiff_time = UTCDateTime(event_info.get("start_time")) + arrivals[0].time + datetime.timedelta(seconds=self.clock_offset)
             start_trim_time = pdiff_time - datetime.timedelta(seconds=event_info.get("window_in"))
