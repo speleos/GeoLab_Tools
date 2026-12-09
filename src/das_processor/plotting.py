@@ -985,14 +985,14 @@ class PlottingMixin:
         station_coordinates = self.station_coordinates
 
         event_info = self.sources.get(event, {})
-        station = ep["station"]
+        cable_station = ep["station"]
 
         logger.info("Plotting record section.")
         gmt_result = self._run_gmt_map(event, event_info)
 
         filename = f'{pp.get("figures_path")}/{event}_record-section{f"_{suffix}" if suffix else ""}'
 
-        local = self._is_local_event(event_info, station)
+        local = self._is_local_event(event_info, cable_station)
 
         if ep.get("verbose"):
             self._log_gmt_result(gmt_result)
@@ -1338,7 +1338,7 @@ class PlottingMixin:
                 phase_list=self._RECORD_PHASES,
                 ray_param_tol=0.1)
 
-            logger.debug(f'arrival: {arrivals[0]}')
+            logger.debug(f'{arrivals[0]} at {tr.stats.distance}')
             # The window start is only needed for the P offset here
             pdiff_time = UTCDateTime(event_info.get("start_time")) + arrivals[0].time + datetime.timedelta(seconds=self.clock_offset)
             start_trim_time = pdiff_time - datetime.timedelta(seconds=event_info.get("window_in"))
@@ -1381,8 +1381,8 @@ class PlottingMixin:
         logger.debug("%s %s %s", "LABEL SPACE:", local, label_space)
 
         for name, data in offset_traveltime_arrival.items():
-            x = [point[1] for point in data]
-            y = [point[0] for point in data]
+            x = [point[0] for point in data]
+            y = [point[1] for point in data]
             ax3.plot(x, y, linestyle='-', linewidth=.5, color='red')
             annot = annot + " " + name
             first_point = data[0]
