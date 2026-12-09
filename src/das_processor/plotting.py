@@ -485,7 +485,7 @@ class PlottingMixin:
         if suffix:
             suffix = f"_{suffix}"
         filename=os.path.join(pp.get("figures_path"), f'{self.event}_fmin{fmin}_single_channel_spectrogram_dist-{trace.stats.distance}_{int((t[-1]+1)/3600)}h{suffix}')
-        logger.info("%s %s", "saving figure to ", filename)
+        logger.info(f'Saving figure to {filename}')
         distance_km = trace.stats.distance / 1000
         fig.suptitle(f'Spectrogram for channel at {distance_km:.3f} km', y=1.0)
         fig.savefig(filename+'.pdf',dpi=600, format='pdf', bbox_inches='tight', pad_inches=0.1)
@@ -1136,10 +1136,10 @@ class PlottingMixin:
         for arr in arrivals_p:
             # Keep time as float offset (seconds)
             arr.time = round(arr.time, 3)
-            logger.debug("%s %s", arr.name, event_time + arr.time)
+            logger.debug(f'Arrival {arr.name} at time {event_time + arr.time}')
             # Normalise relative arrival time
             arr.time -= p_time
-            logger.debug("%s %s", arr.name, event_time + arr.time)
+            logger.debug(f'Arrival {arr.name} at time {event_time + arr.time}')
 
     def _record_section_stream(self, dataset, event):
         """The cable Stream to plot, or None if there is none.
@@ -1310,11 +1310,11 @@ class PlottingMixin:
                 if arr.time > prev + label_space and arr.time < time_delta:
                     prev = arr.time
                     plot_time = mdates.date2num(UTCDateTime(self.sources.get(event, {}).get("time")) + arr.time)
-                    logger.debug("%s %s %s %s %s", "UNIQUE ARRIVAL", arr.name, arr.time, plot_time, UTCDateTime(self.sources.get(event, {}).get("time")) + arr.time)
+                    logger.debug(f'UNIQUE ARRIVAL: {arr.name}, {arr.time}, {plot_time}, {UTCDateTime(self.sources.get(event, {}).get("time")) + arr.time}')
                     ax.axhline(y=plot_time, color='red')
                     ax.annotate(arr.name, xy=(ylim * 0.9, plot_time), xytext=(-100, 0),
                                 textcoords='offset pixels')
-        logger.debug("%s %s", "Unique arrivals", unique_phases)
+        logger.debug(f'Unique arrivals: {unique_phases}')
 
     def _cable_arrival_curves(self, i91, st_every_other, event_info,
                               source_depth, source_latitude, source_longitude):
@@ -1398,9 +1398,7 @@ class PlottingMixin:
 
         section = self._find_section_axes(fig, ax0, before)
         offset_scale = self._offset_scale(section)
-        logger.debug("Section drawn on %s axes (xlabel=%r, ylabel=%r), offset scale x%g",
-                     "the expected" if section is ax0 else "a different", section.get_xlabel(),
-                     section.get_ylabel(), offset_scale)
+        logger.debug(f"Section drawn on {section} axes (xlabel={section.get_xlabel()!r}, ylabel={section.get_ylabel()!r}), offset scale x{offset_scale:g}")
         if section is not ax0:
             logger.warning("ObsPy drew the section on a different axes than the one created for it; "
                            "the phase curves are overlaid on the axes that holds the traces.")
@@ -1415,7 +1413,7 @@ class PlottingMixin:
         prev = 0
         annot = ""
         label_space = 1 if local else 10
-        logger.debug("%s %s %s", "LABEL SPACE:", local, label_space)
+        logger.debug(f'LABEL SPACE: {local}, {label_space}')
 
         logger.debug("Offset travel time arrivals:")
         logger.debug(offset_traveltime_arrival)
