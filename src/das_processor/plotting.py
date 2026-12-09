@@ -1339,7 +1339,7 @@ class PlottingMixin:
                 phase_list=self._RECORD_PHASES,
                 ray_param_tol=0.1)
 
-            logger.debug(f'At {tr.stats.distance} m offset there are {arrivals[:]}')
+            logger.debug(f'At offset {tr.stats.distance} m there are {arrivals[:]}')
             # The window start is only needed for the P offset here
             pdiff_time = UTCDateTime(event_info.get("start_time")) + arrivals[0].time + datetime.timedelta(seconds=self.clock_offset)
             start_trim_time = pdiff_time - datetime.timedelta(seconds=event_info.get("window_in"))
@@ -1417,6 +1417,8 @@ class PlottingMixin:
         label_space = 1 if local else 10
         logger.debug("%s %s %s", "LABEL SPACE:", local, label_space)
 
+        logger.debug("Offset travel time arrivals:")
+        logger.debug(offset_traveltime_arrival)
         for name, data in offset_traveltime_arrival.items():
             x = [point[0] * offset_scale for point in data]       # distance on the horizontal axis
             y = [point[1] for point in data]                      # time on the vertical axis
