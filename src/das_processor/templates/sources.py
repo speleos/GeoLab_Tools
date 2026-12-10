@@ -46,7 +46,7 @@ sources={
 		]
     } ,
 
-"SUBSET": # if event data has already been saved with this name, it will load it and extract a subset of offsets
+"SUBSET": # if event data has already been saved with this name, it will load it and extract a sbuset of offsets
 		  # if not, it will load the data according to the supplied channel ranges and then extract the subset
 	{"start_time": "2026-04-13T00:00:00" , "magnitude": 2.3   , "latitude": 31.51 , "longitude": -16.21 , "depth": 0.0 ,
 	"type":'seismic' , "window_in": 0 ,  "local": True , "GPS": True, "channel_ranges": 'mseed_IRIS_ALL',

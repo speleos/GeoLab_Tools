@@ -485,7 +485,7 @@ class PlottingMixin:
         if suffix:
             suffix = f"_{suffix}"
         filename=os.path.join(pp.get("figures_path"), f'{self.event}_fmin{fmin}_single_channel_spectrogram_dist-{trace.stats.distance}_{int((t[-1]+1)/3600)}h{suffix}')
-        logger.info(f'Saving figure to {filename}')
+        logger.info("%s %s", "saving figure to ", filename)
         distance_km = trace.stats.distance / 1000
         fig.suptitle(f'Spectrogram for channel at {distance_km:.3f} km', y=1.0)
         fig.savefig(filename+'.pdf',dpi=600, format='pdf', bbox_inches='tight', pad_inches=0.1)
@@ -1082,7 +1082,7 @@ class PlottingMixin:
             filename += panel_names
             if ylim_stack is not None and (ylim is None or not ep.get("plot_land_station")):
                 ylim = ylim_stack
-            self._label_phases_on_panel(ax2[0], arrivals_p, event, time_delta, local, ylim)
+            self._label_phases_on_panel(ax2[0], arrivals_p, start_trim_time, time_delta, local, ylim)
 
         # Main panel: the cable section with phase curves
         ax0 = fig.add_subplot(gs[0])
@@ -1129,17 +1129,20 @@ class PlottingMixin:
 
     @staticmethod
     def _shift_arrivals_to_window(arrivals_p, event_info):
-        """Re-reference the arrival times (in place) to the start of the plotted window."""
+        """Re-reference the arrival times (in place) to the start of the plotted window.
+
+        After this the first arrival (P) sits ``window_in`` seconds after the window start,
+        and every other phase keeps its travel-time difference to P.  The values are seconds
+        after the window start, not after the origin time."""
         p_time = arrivals_p[0].time - event_info.get('window_in')
         event_time = UTCDateTime(event_info.get('start_time'))
 
         for arr in arrivals_p:
             # Keep time as float offset (seconds)
             arr.time = round(arr.time, 3)
-            logger.debug(f'Arrival {arr.name} at time {event_time + arr.time}')
-            # Normalise relative arrival time
+            logger.debug("%s %s (origin + travel time)", arr.name, event_time + arr.time)
             arr.time -= p_time
-            logger.debug(f'Arrival {arr.name} at time {event_time + arr.time}')
+            logger.debug("%s %.3f s after the window start", arr.name, arr.time)
 
     def _record_section_stream(self, dataset, event):
         """The cable Stream to plot, or None if there is none.
@@ -1299,8 +1302,10 @@ class PlottingMixin:
             ax1[idx].set_ylim(time_delta, 0)
         return ax1, ax2, names
 
-    def _label_phases_on_panel(self, ax, arrivals_p, event, time_delta, local, ylim):
-        """Mark the first arrival of each phase on the first side panel."""
+    def _label_phases_on_panel(self, ax, arrivals_p, window_start, time_delta, local, ylim):
+        """Mark the first arrival of each phase on the first side panel.
+
+        ``arr.time`` is seconds after ``window_start`` (see ``_shift_arrivals_to_window``)."""
         label_space = 1 if local else 10
         prev = 0
         unique_phases = []
@@ -1309,23 +1314,30 @@ class PlottingMixin:
                 unique_phases.append(arr.name)
                 if arr.time > prev + label_space and arr.time < time_delta:
                     prev = arr.time
-                    plot_time = mdates.date2num(UTCDateTime(self.sources.get(event, {}).get("time")) + arr.time)
-                    logger.debug(f'UNIQUE ARRIVAL: {arr.name}, {arr.time}, {plot_time}, {UTCDateTime(self.sources.get(event, {}).get("time")) + arr.time}')
+                    arrival_time = UTCDateTime(window_start) + arr.time
+                    plot_time = mdates.date2num(arrival_time.datetime)
+                    logger.debug("UNIQUE ARRIVAL %s %s %s %s", arr.name, arr.time, plot_time, arrival_time)
                     ax.axhline(y=plot_time, color='red')
                     ax.annotate(arr.name, xy=(ylim * 0.9, plot_time), xytext=(-100, 0),
                                 textcoords='offset pixels')
-        logger.debug(f'Unique arrivals: {unique_phases}')
+        logger.debug("%s %s", "Unique arrivals", unique_phases)
 
     def _cable_arrival_curves(self, i91, st_every_other, event_info,
                               source_depth, source_latitude, source_longitude):
         """Theoretical arrival time per phase along the cable.
 
-        Returns {phase: [[distance_km, time_s], ...]} for the plotted traces.
+        Returns {phase: [[distance_km, time_s], ...]} where time_s is seconds after the start
+        of the plotted data (the section's time axis).  All traces share one reference, so the
+        curves keep their moveout along the cable.
         """
         offset_traveltime_arrival = {}
         logger.debug(f'start time: {event_info["start_time"]}')
         if self.clock_offset != 0:
             logger.debug(f'clock offset: {self.clock_offset}')
+
+        origin = UTCDateTime(event_info.get("start_time"))
+        data_start = min(tr.stats.starttime for tr in st_every_other)
+        origin_after_start = (origin - data_start) + self.clock_offset
 
         for tr in st_every_other:
             station_lat = tr.stats.coordinates.latitude
@@ -1339,23 +1351,15 @@ class PlottingMixin:
                 phase_list=self._RECORD_PHASES,
                 ray_param_tol=0.1)
 
-            logger.debug(f'At offset {tr.stats.distance} m there are {arrivals[:]}')
-            # The window start is only needed for the P offset here
-            pdiff_time = UTCDateTime(event_info.get("start_time")) + arrivals[0].time + datetime.timedelta(seconds=self.clock_offset)
-            start_trim_time = pdiff_time - datetime.timedelta(seconds=event_info.get("window_in"))
-
-            p_time = arrivals[0].time - event_info.get("window_in")
-
+            logger.debug(f'{arrivals[0]} at {tr.stats.distance}')
             unique_phases = []
             for arrival in arrivals:
                 if arrival.name not in unique_phases:
                     unique_phases.append(arrival.name)
-                    arrival.time = round(arrival.time, 3)
-                    arrival.time -= p_time - 1
                     distance_km = tr.stats.distance / 1000
                     if arrival.name not in offset_traveltime_arrival:
                         offset_traveltime_arrival[arrival.name] = []
-                    offset_traveltime_arrival[arrival.name].append([distance_km, arrival.time])
+                    offset_traveltime_arrival[arrival.name].append([distance_km, round(origin_after_start + arrival.time, 3)])
         return offset_traveltime_arrival
 
     @staticmethod
@@ -1398,7 +1402,9 @@ class PlottingMixin:
 
         section = self._find_section_axes(fig, ax0, before)
         offset_scale = self._offset_scale(section)
-        logger.debug(f"Section drawn on {section} axes (xlabel={section.get_xlabel()!r}, ylabel={section.get_ylabel()!r}), offset scale x{offset_scale:g}")
+        logger.debug("Section drawn on %s axes (xlabel=%r, ylabel=%r), offset scale x%g",
+                     "the expected" if section is ax0 else "a different", section.get_xlabel(),
+                     section.get_ylabel(), offset_scale)
         if section is not ax0:
             logger.warning("ObsPy drew the section on a different axes than the one created for it; "
                            "the phase curves are overlaid on the axes that holds the traces.")
@@ -1413,10 +1419,8 @@ class PlottingMixin:
         prev = 0
         annot = ""
         label_space = 1 if local else 10
-        logger.debug(f'LABEL SPACE: {local}, {label_space}')
+        logger.debug("%s %s %s", "LABEL SPACE:", local, label_space)
 
-        logger.debug("Offset travel time arrivals:")
-        logger.debug(offset_traveltime_arrival)
         for name, data in offset_traveltime_arrival.items():
             x = [point[0] * offset_scale for point in data]       # distance on the horizontal axis
             y = [point[1] for point in data]                      # time on the vertical axis
