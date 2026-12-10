@@ -230,7 +230,7 @@ class PlotCase(unittest.TestCase):
             DateFormatter=lambda f: f"DF({f})", subprocess=Subprocess(), TauPyModel=Model,
             gps2dist_azimuth=lambda *a: (owner.distance, 0, 0), get_travel_times=travel_times,
             degrees2kilometers=lambda d: d * 111.19, locations2degrees=lambda a, b, c, d: abs(a - c) + abs(b - d),
-            mdates=type("M", (), {"date2num": staticmethod(lambda x: x.v / 86400.0)}),
+            mdates=type("M", (), {"date2num": staticmethod(lambda x: x.replace(tzinfo=dt.timezone.utc).timestamp() / 86400.0)}),
             read=lambda path: owner.land())
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -244,7 +244,8 @@ class PlotCase(unittest.TestCase):
 
     # -- builders
     def das(self, n):
-        return self.PlotStream([_trace(f"D{i:04d}", "DAS", distance=10.0 * i, lat=32 + i / 1000, lon=-16 - i / 1000)
+        return self.PlotStream([_trace(f"D{i:04d}", "DAS", distance=10.0 * i, lat=32 + i / 1000, lon=-16 - i / 1000,
+                                       t0=DAS_T0, t1=DAS_T0 + 200)
                                 for i in range(n)])
 
     def processor(self, **ep):
@@ -286,6 +287,10 @@ class PlotCase(unittest.TestCase):
 
     def segment_calls(self):
         return self.rec.named("LineCollection")
+
+
+# The cable data starts window_in (20 s) before the first P (origin 1000 s + 196 s travel time).
+DAS_T0 = 1000.0 + 196.0 - 20.0
 
 
 def _trace(station, channel, *, distance=0.0, lat=0.0, lon=0.0, t0=1000.0, t1=1200.0, amp=3.0):
@@ -493,6 +498,47 @@ class SectionOverlay(PlotCase):
         x, y = self.curves()[0].args
         np.testing.assert_allclose(x, np.array(self.distances_km) * 1000, atol=1e-6)
         self.assertTrue(all(5 < t < 200 for t in y), "time is not scaled")
+
+    def test_curves_keep_the_moveout_between_traces(self):
+        """Each station's own travel time is kept: nothing re-references every trace to its own P."""
+        self.section(self.on(-1))
+        x, y = self.curves()[0].args                      # the first phase, one point per trace
+        lat = [32 + i / 1000 for i in range(60)]
+        expected = [100 + 3 * la + 0.5 for la in lat]     # travel time + clock offset (model: 100 + 3*lat)
+        np.testing.assert_allclose(np.array(y) - y[0], np.array(expected) - expected[0], atol=2e-3)
+        self.assertGreater(y[-1] - y[0], 0.1)
+
+    def test_curves_are_in_seconds_after_the_start_of_the_data(self):
+        self.section(self.on(-1))
+        x, y = self.curves()[0].args
+        self.assertAlmostEqual(y[0], 20.5, places=2)       # data starts window_in=20 s before P (+0.5 s clock offset)
+
+    def test_phases_differ_by_their_travel_time_differences(self):
+        self.section(self.on(-1))
+        by_first = {c.args[1][0] for c in self.curves()}
+        self.assertEqual(len(by_first), len(self.curves()))
+        ys = sorted(round(c.args[1][0] - self.curves()[0].args[1][0], 2) for c in self.curves())
+        self.assertEqual(ys[:3], [0.0, 0.5, 20.0])
+
+    def test_land_station_labels_sit_at_the_window_start_plus_the_arrival_time(self):
+        self.obspy_draws = self.on(-1)
+        p = self.processor(plot_land_station=True)
+        self.n_das = 60
+        p.plot_record_sections(event="EV1")
+        lines = [c for c in self.rec.calls if c.name.endswith(".axhline")]
+        self.assertTrue(lines)
+        land_lat = p.station_coordinates[p.exec_params["land_station"]]["latitude"]
+        window_start = 1000.0 + (100 + 3 * land_lat) - 20           # origin + land P - window_in (no DAS clock offset)
+        seconds = [c.kwargs["y"] * 86400.0 - window_start for c in lines]
+        self.assertAlmostEqual(seconds[0], 20.0, places=1)          # P sits window_in after the window start
+        for earlier, later in zip(seconds, seconds[1:]):
+            self.assertGreater(later, earlier)
+
+    def test_shifting_arrivals_puts_p_at_window_in_and_keeps_the_differences(self):
+        arr = [Arrival("p", 150.123456), Arrival("S", 190.123456)]
+        pl.PlottingMixin._shift_arrivals_to_window(arr, dict(start_time="1000", window_in=20))
+        self.assertAlmostEqual(arr[0].time, 20.0, places=3)
+        self.assertAlmostEqual(arr[1].time - arr[0].time, 40.0, places=3)
 
     def test_annotations_have_distance_first_and_time_second(self):
         self.section(self.on(-1))
