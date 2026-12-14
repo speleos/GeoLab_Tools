@@ -159,6 +159,7 @@ class PlotCase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.rec = Recorder()
         self.travel = dict(p=[Arrival("p", 25.0)], s=[Arrival("s", 42.0)], raises=False)
+        self.map_raises = None
         self.distance = 50000
         rec = self.rec
         owner = self
@@ -220,6 +221,12 @@ class PlotCase(unittest.TestCase):
                 rec.calls.append(Call("subprocess.run", a, k))
                 return type("R", (), dict(stdout="out", stderr="err", returncode=0))()
 
+        def event_map(filename, earthquake, **kw):
+            rec.calls.append(Call("plot_event_map", (filename, earthquake), kw))
+            if owner.map_raises is not None:
+                raise owner.map_raises
+            return [filename + ".pdf"]
+
         def travel_times(event, params, lat, lon):
             if owner.travel["raises"]:
                 raise RuntimeError("no model")
@@ -228,7 +235,7 @@ class PlotCase(unittest.TestCase):
         patcher = patched(
             pl, plt=self.plt, LineCollection=recording_line_collection(rec), UTCDateTime=FakeUTC, Stream=PlotStream,
             GridSpec=lambda *a, **k: (rec.calls.append(Call("GridSpec", a, k)), Rec("gs", rec))[1],
-            DateFormatter=lambda f: f"DF({f})", subprocess=Subprocess(), TauPyModel=Model,
+            DateFormatter=lambda f: f"DF({f})", subprocess=Subprocess(), plot_event_map=event_map, TauPyModel=Model,
             gps2dist_azimuth=lambda *a: (owner.distance, 0, 0), get_travel_times=travel_times,
             degrees2kilometers=lambda d: d * 111.19, locations2degrees=lambda a, b, c, d: abs(a - c) + abs(b - d),
             mdates=type("M", (), {"date2num": staticmethod(lambda x: x.replace(tzinfo=dt.timezone.utc).timestamp() / 86400.0)}),
@@ -305,6 +312,45 @@ def _trace(station, channel, *, distance=0.0, lat=0.0, lon=0.0, t0=1000.0, t1=12
 
 
 class RecordSection(PlotCase):
+    def test_the_event_map_gets_the_earthquake_stations_and_cable(self):
+        p = self.processor(plot_land_station=False)
+        p.path_params["bathymetry_grid"] = "gebco.nc"
+        p.plot_record_sections(event="EV1", suffix="w1")
+        call, = self.rec.named("plot_event_map")
+        filename, earthquake = call.args
+        self.assertEqual(filename, os.path.join(self.tmp.name, "figs", "EV1_map_w1"))
+        self.assertEqual(earthquake, p.sources["EV1"]["earthquake"])
+        self.assertEqual(call.kwargs["stations"], {"CABLE": (32.6, -16.9), "LAND": (33.1, -17.1)})
+        lats, lons = call.kwargs["cable"]
+        self.assertEqual(len(lats), self.n_das)                 # one point per plotted cable trace
+        self.assertEqual((lats[1], lons[1]), (32.001, -16.001))
+        self.assertEqual(call.kwargs["grid_path"], "gebco.nc")
+        self.assertEqual(call.kwargs["title"], "EV1")
+        self.assertIsNone(call.kwargs["extent"])
+
+    def test_the_gmt_script_still_runs_beside_the_cartopy_map(self):
+        p = self.processor()
+        p.plot_record_sections(event="EV1")
+        call, = self.rec.named("subprocess.run")
+        self.assertEqual(call.args[0], ["bash", "./plot_GMTmap.sh", "-17.0", "33.0", '"4.2 10km"', "EV1_map.ps"])
+        self.assertEqual(len(self.rec.named("plot_event_map")), 1)
+
+    def test_the_map_can_be_switched_off_or_given_an_extent(self):
+        self.processor(plot_map=False).plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("plot_event_map"), [])
+        self.processor(map_extent=[-20, -10, 30, 35]).plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("plot_event_map")[0].kwargs["extent"], [-20, -10, 30, 35])
+
+    def test_a_failing_map_or_missing_cartopy_does_not_stop_the_section(self):
+        for error, message in ((ImportError("no cartopy"), "cartopy is not installed"),
+                               (RuntimeError("no coastlines"), "The event map could not be drawn")):
+            with self.subTest(error=error):
+                self.rec.calls.clear()
+                self.map_raises = error
+                self.processor().plot_record_sections(event="EV1")
+                self.assertTrue(self.logs.has(message, "WARNING"))
+                self.assertEqual(len(self.rec.named("plt.savefig")), 2, "the record section is still saved")
+
     def test_agc_normalises_copies_of_the_cable_traces(self):
         stream = self.das(5)
         originals = [tr.data.copy() for tr in stream]

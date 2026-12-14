@@ -37,6 +37,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "build", "twine"]
+maps = ["cartopy"]    # event location map drawn by plot_record_sections
 
 [project.scripts]
 das-processor = "das_processor.cli:main"

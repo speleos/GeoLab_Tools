@@ -17,7 +17,10 @@ path_params={
     "events_path": './EVENTS/',
     
     "mseed_land_stations": 'land-stations.mseed',
-    "figures_path": './FIGURES/'
+    "figures_path": './FIGURES/',
+
+    # elevation grid for the event map (netCDF: GEBCO or a GMT .grd); None draws plain land and sea
+    "bathymetry_grid": None,
 }
 
 default_cable_coords={

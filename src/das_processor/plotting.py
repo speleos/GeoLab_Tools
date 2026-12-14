@@ -31,6 +31,7 @@ from obspy.taup import TauPyModel
 
 # --- Local -------------------------------------------------------------------
 from .coords import get_earthquake, get_travel_times
+from .maps import plot_event_map
 
 logger = logging.getLogger(__name__)
 
@@ -998,8 +999,10 @@ class PlottingMixin:
                  local earthquake and 0.01-0.1 Hz otherwise.
 
         Writes ``<figures_path>/<event>_record-section[_suffix]<STA-CHA...>.eps/.pdf``
-        and runs ``./plot_GMTmap.sh`` for the map. Note that the cable stream is
-        band-pass filtered in place.
+        runs ``./plot_GMTmap.sh`` for the GMT map and, unless ``exec_params["plot_map"]``
+        is False, draws the cartopy location map
+        ``<figures_path>/<event>_map[_suffix].pdf/.png`` (see ``_plot_event_map``).
+        Note that the cable stream is band-pass filtered in place.
         """
         ep, pp, fp = self.exec_params, self.path_params, self.freq_params
         station_coordinates = self.station_coordinates
@@ -1085,10 +1088,12 @@ class PlottingMixin:
         st = self._record_section_stream(dataset, event)
         if st is None:
             logger.warning("No Stream available for plotting.")
+            self._plot_event_map(event, earthquake, suffix=suffix)
             return
 
         st.filter("bandpass", freqmin=min_freq, freqmax=max_freq, corners=4, zerophase=True)
         st_every_other = self._decimate_for_section(st, local)
+        self._plot_event_map(event, earthquake, st_every_other, suffix=suffix)
         if agc:
             st_every_other = Stream(traces=[tr.copy() for tr in st_every_other])
             for tr in st_every_other:
@@ -1147,6 +1152,50 @@ class PlottingMixin:
             logger.debug("Bash script executed successfully.")
         else:
             logger.warning("Bash script returned an error (return code %d).", result.returncode)
+
+    def _plot_event_map(self, event, earthquake, stream=None, suffix=""):
+        """Location map of the earthquake, the cable and the stations (cartopy).
+
+        Saved as ``<figures_path>/<event>_map[_suffix].pdf/.png``. Settings:
+        ``exec_params["plot_map"]`` (default True), ``exec_params["map_extent"]``
+        ([lon_min, lon_max, lat_min, lat_max], default: fitted to the points) and
+        ``path_params["bathymetry_grid"]`` (netCDF elevation grid, e.g. GEBCO; default:
+        plain land and sea). The cable is drawn from the coordinates of ``stream``'s
+        traces; ``exec_params["station"]`` and ``["land_station"]`` are marked.
+        A missing cartopy or a failing map is logged and does not stop the plot.
+        Returns the files written, or None.
+        """
+        ep, pp = self.exec_params, self.path_params
+        if not ep.get("plot_map", True):
+            return None
+
+        stations = {}
+        for name in (ep.get("station"), ep.get("land_station")):
+            coords = self.station_coordinates.get(name) if name else None
+            if coords and coords.get("latitude") is not None and coords.get("longitude") is not None:
+                stations[name] = (coords["latitude"], coords["longitude"])
+
+        cable = None
+        if stream is not None:
+            points = [(tr.stats.coordinates.latitude, tr.stats.coordinates.longitude) for tr in stream
+                      if getattr(tr.stats, "coordinates", None) is not None]
+            points = [p for p in points if p[0] is not None and p[1] is not None and p != (0.0, 0.0)]
+            if points:
+                cable = ([p[0] for p in points], [p[1] for p in points])
+
+        event_safe = str(event).replace(" ", "_")
+        filename = os.path.join(pp.get("figures_path") or ".",
+                                f'{event_safe}_map{f"_{suffix}" if suffix else ""}')
+        try:
+            return plot_event_map(filename, earthquake, stations=stations, cable=cable,
+                                  extent=ep.get("map_extent"), grid_path=pp.get("bathymetry_grid"),
+                                  title=str(event))
+        except ImportError:
+            logger.warning("cartopy is not installed, so no event map was drawn. "
+                           "Install it with: pip install \"das-processor[maps]\"")
+        except Exception as e:      # the map is an extra: never lose the record section to it
+            logger.warning(f"The event map could not be drawn: {e}")
+        return None
 
     def _is_local_event(self, earthquake, cable_station):
         """True when the earthquake is closer than 100 km to the cable station.

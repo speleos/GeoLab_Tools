@@ -60,6 +60,7 @@ _EXPORTS = {
         "degrade_coordinates",
         "clear_coords_cache",
     ),
+    ".maps": ("plot_event_map",),
     ".stationxml": ("station_xml_creation",),
     ".filters": ("get_cheby2_coeffs", "zerophase_chebyshev_lowpass_filter"),
     ".s3": ("get_data_from_S3",),
@@ -107,6 +108,7 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
         validate_sources,
     )
     from .filters import get_cheby2_coeffs, zerophase_chebyshev_lowpass_filter
+    from .maps import plot_event_map
     from .s3 import get_data_from_S3
     from .stationxml import station_xml_creation
     from .whale import DetectionParams, SpectrogramParams, WhaleResult, detect_baleen_whales

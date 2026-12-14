@@ -28,6 +28,14 @@ Requires Python 3.10 or newer.
 pip install git+https://github.com/speleos/GeoLab_Tools.git
 ```
 
+The event map drawn with the record sections needs cartopy, an optional extra:
+
+```bash
+pip install "das-processor[maps] @ git+https://github.com/speleos/GeoLab_Tools.git"
+```
+
+Without it the record sections are still drawn, with a warning that the map was skipped.
+
 For development (editable install, plus `pytest`, `build` and `twine`):
 
 ```bash
@@ -77,7 +85,7 @@ DAS.dfdas                                           # the loaded data
 
 | Name | Contents |
 |---|---|
-| `path_params` | Folders for raw data (`experiment_path`, `DAS_data_path`), cut events (`events_path`), MiniSEED output (`MSEED_path`), figures (`figures_path`), coordinate tables and so on |
+| `path_params` | Folders for raw data (`experiment_path`, `DAS_data_path`), cut events (`events_path`), MiniSEED output (`MSEED_path`), figures (`figures_path`), coordinate tables, the elevation grid for the event map (`bathymetry_grid`) and so on |
 | `channel_ranges` | Named channel selections: lists of `channel_min`, `channel_max`, `channel_step` (in units of the ROI step). Events refer to them by name |
 | `offset_ranges` | Named offset selections (used by `extract_channel_subset`) |
 | `freq_params` | Default `decimation_factor` and land-station filter limits |
@@ -192,6 +200,31 @@ Use `help(DASProcessor.<method>)` for the full list of arguments.
 ```python
 {"operation": "plot_record_sections",
  "params": {"agc": True, "t_phase": True, "freqmin": 0.5, "freqmax": 20}},
+```
+
+#### Event map
+
+`plot_record_sections` also draws a location map with cartopy, the Python version of the `plot_GMTmap.sh` GMT script. The GMT script is still run as before (`./plot_GMTmap.sh <lon> <lat> "<magnitude> <depth>km" <event>_map.ps`, from the working folder; its output is logged with `verbose`), so both maps are made when the script is there. The cartopy map shows:
+
+- the epicentre as a star, labelled with magnitude and depth;
+- the DAS cable as a red line, taken from the coordinates of the plotted traces;
+- `exec_params["station"]` and `["land_station"]` as red diamonds;
+- the coastline, and the bathymetry and topography from `path_params["bathymetry_grid"]` with a "Depth/Altitude (m)" colour bar. Without a grid, land and sea are drawn in plain colours.
+
+It is saved as `<figures_path>/<event>_map[_suffix].pdf` and `.png`.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `exec_params["plot_map"]` | `True` | `False` skips the map |
+| `exec_params["map_extent"]` | fitted to the epicentre, stations and cable | `[lon_min, lon_max, lat_min, lat_max]` |
+| `path_params["bathymetry_grid"]` | `None` | netCDF elevation grid: GEBCO (netCDF4) or a GMT `.grd` (variables `lon`/`lat`/`elevation` or `x`/`y`/`z`). Only the part inside the map is read |
+
+The first map downloads the Natural Earth coastlines, so it needs internet access once. If cartopy is missing or the map fails, a warning is logged and the record section is still saved. To draw a map on its own:
+
+```python
+from das_processor import plot_event_map
+plot_event_map("FIGURES/EQ_map", {"latitude": 31.51, "longitude": -16.21, "depth": 10, "magnitude": 2.7},
+               stations={"FIMU": (32.299, -16.627)}, grid_path="/data/GEBCO_2023_sub_ice_topo.nc")
 ```
 
 ## Running events
@@ -491,7 +524,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 |---|---|
 | Cut event window (cache) | `<events_path>/<event>.hdf5`, or `<events_path>/<event>_<YYYYmmdd_HHMM>.hdf5` for each `time_lapse` window, written when `save_DFDAS` is `True`. On later runs this file is loaded instead of the raw data. To force a reload from raw data, call `DAS.load_event_data(event, replace_DAS=True)` |
 | MiniSEED | `path_params["MSEED_path"]`, or the event's `mseed_output_path` |
-| Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix |
+| Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
 
