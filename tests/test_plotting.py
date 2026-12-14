@@ -4,6 +4,7 @@ import datetime as dt
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -275,9 +276,10 @@ class PlotCase(unittest.TestCase):
         p.freq_params = dict(land_station_min_freq=0.5, land_station_max_freq=5)
         p.station_coordinates = {"CABLE": dict(latitude=32.6, longitude=-16.9),
                                  "LAND": dict(latitude=33.1, longitude=-17.1, channels="HH?")}
-        p.sources = {"EV1": dict(latitude=33.0, longitude=-17.0, depth=10, magnitude=4.2, time="1000", start_time="1000",
+        p.sources = {"EV1": dict(earthquake=dict(latitude=33.0, longitude=-17.0, depth=10, magnitude=4.2),
+                                 time="1000", start_time="1000",
                                  end_time="1100", window_in=20, MSEED_file="ev1.mseed"),
-                     "EV 2": dict(start_time=980.0, latitude=33.0, longitude=-17.0)}
+                     "EV 2": dict(start_time=980.0, earthquake=dict(latitude=33.0, longitude=-17.0))}
         p.dfdas, p.mseed_stream, p.event = "LOADED", None, "EV1"
         self.n_das = 450
         return p
@@ -303,6 +305,48 @@ def _trace(station, channel, *, distance=0.0, lat=0.0, lon=0.0, t0=1000.0, t1=12
 
 
 class RecordSection(PlotCase):
+    def test_agc_normalises_copies_of_the_cable_traces(self):
+        stream = self.das(5)
+        originals = [tr.data.copy() for tr in stream]
+        with mock.patch.object(pl, "_agc_trace", wraps=pl._agc_trace) as agc:
+            self.processor().plot_record_sections(dataset=stream, event="EV1", agc=True, agc_window_s=0.5)
+        self.assertEqual(agc.call_count, 5)
+        self.assertEqual({c.args[2] for c in agc.call_args_list}, {0.5})
+        for tr, data in zip(stream, originals):
+            np.testing.assert_array_equal(tr.data, data)        # the caller's stream is untouched
+
+    def test_without_agc_the_traces_are_not_normalised(self):
+        with mock.patch.object(pl, "_agc_trace") as agc:
+            self.processor().plot_record_sections(event="EV1")
+        agc.assert_not_called()
+
+    def test_the_band_pass_can_be_given(self):
+        self.processor().plot_record_sections(event="EV1", freqmin=1.0, freqmax=20.0)
+        kwargs = self.rec.named("stream.filter")[0].kwargs
+        self.assertEqual((kwargs["freqmin"], kwargs["freqmax"]), (1.0, 20.0))
+
+    def test_the_t_phase_curve_is_optional(self):
+        p = self.processor()
+        stream = self.das(3)
+        info = p.sources["EV1"]
+        plain = p._cable_arrival_curves(pl.TauPyModel(), stream, info, 10, 33.0, -17.0)
+        self.assertNotIn("T", plain)
+        curves = p._cable_arrival_curves(pl.TauPyModel(), stream, info, 10, 33.0, -17.0, t_phase=True)
+        origin_after_start = (1000.0 - DAS_T0) + p.clock_offset
+        expected = [[tr.stats.distance / 1000,
+                     round(origin_after_start + (abs(33.0 - tr.stats.coordinates.latitude)
+                                                 + abs(-17.0 - tr.stats.coordinates.longitude)) * 111.19 / 1.5, 3)]
+                    for tr in stream]
+        self.assertEqual(curves["T"], expected)
+
+    def test_a_local_flag_in_the_earthquake_overrides_the_distance(self):
+        p = self.processor()
+        self.distance = 50000                                  # 50 km: local by distance
+        self.assertFalse(p._is_local_event(dict(latitude=0, longitude=0, local=False), "CABLE"))
+        self.distance = 500000
+        self.assertTrue(p._is_local_event(dict(latitude=0, longitude=0, local=True), "CABLE"))
+        self.assertFalse(p._is_local_event(dict(latitude=0, longitude=0), "CABLE"))
+
     def test_a_local_event_with_a_land_station_produces_one_saved_figure(self):
         p = self.processor(plot_land_station=True)
         p.plot_record_sections(event="EV1")
@@ -678,6 +722,10 @@ class SeismicSection(PlotCase):
         first, second = [c.args[0].shape[0] for c in self.segment_calls()]
         self.assertEqual(first, 51)
         self.assertEqual(second, 11)
+
+    def test_the_enhanced_plot_is_titled_with_the_event_name(self):
+        self.run_method("plot_seismic_enhanced", event="EV 2")
+        self.assertEqual([c.args[0] for c in self.rec.named("plt.suptitle")], ["EV 2"])
 
     def test_an_event_name_with_spaces(self):
         self.run_method("plot_seismic_section", event="EV 2")

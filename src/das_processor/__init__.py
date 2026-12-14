@@ -52,6 +52,7 @@ _EXPORTS = {
         "wrap",
     ),
     ".coords": (
+        "get_earthquake",
         "get_travel_times",
         "get_coordinates",
         "get_azimuth_dip",
@@ -82,6 +83,7 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
         encode_station_name,
         get_azimuth_dip,
         get_coordinates,
+        get_earthquake,
         get_travel_times,
     )
     from .das_io import (

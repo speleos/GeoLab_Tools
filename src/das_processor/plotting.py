@@ -30,7 +30,7 @@ from obspy.geodetics import degrees2kilometers, gps2dist_azimuth, locations2degr
 from obspy.taup import TauPyModel
 
 # --- Local -------------------------------------------------------------------
-from .coords import get_travel_times
+from .coords import get_earthquake, get_travel_times
 
 logger = logging.getLogger(__name__)
 
@@ -205,15 +205,23 @@ def _wiggle_segments(
     return segments[:n_seg]
 
 
+def _agc_trace(data: np.ndarray, fs: float, window_s: float = 2.0) -> np.ndarray:
+    """Automatic gain control: ``data`` divided by its running RMS (``window_s`` window),
+    clipped to +-3. The RMS is floored at 10% of its median so quiet parts are not blown up."""
+    data = np.asarray(data, dtype=float)
+    window_samples = max(1, int(window_s * fs))
+    kernel = np.ones(window_samples) / window_samples
+    power = sps.fftconvolve(data**2, kernel, mode='same')
+    rms = np.sqrt(np.maximum(power, 1e-12))
+    floor = np.median(rms) * 0.1
+    rms[rms < floor] = floor
+    return np.clip(data / rms, -3, 3)
+
+
 def _agc_normalise(sub_data: np.ndarray, fs: float) -> None:
     """In place: divide each channel by its running RMS (2 s window), clip to +-3."""
-    window_samples = int(2.0 * fs)
-    kernel = np.ones(window_samples) / window_samples
     for i in range(sub_data.shape[1]):
-        power = sps.fftconvolve(sub_data[:, i]**2, kernel, mode='same')
-        rms = np.sqrt(np.maximum(power, 1e-12))
-        rms[rms < np.median(rms) * 0.1] = np.median(rms) * 0.1
-        sub_data[:, i] = np.clip(sub_data[:, i] / rms, -3, 3)
+        sub_data[:, i] = _agc_trace(sub_data[:, i], fs)
 
 
 def _enhanced_segments(
@@ -441,7 +449,6 @@ class PlottingMixin:
 
         # Make time vector
         t = np.arange(trace.stats.npts) / trace.stats.sampling_rate
-        t_hours = t / 3600
 
         # Plot waveform (top subfigure)
         ax1.plot(t, trace.data, 'k')
@@ -468,7 +475,7 @@ class PlottingMixin:
             ax3.set_yticks(yticks)
             ax3.spines['top'].set_visible(False)
             ax3.set_yticklabels(yticks)
-            ax3.set_xlabel(f'Time (s)')
+            ax3.set_xlabel('Time (s)')
         else:
             ax1.set_xlabel('Time (s)')
 
@@ -479,7 +486,7 @@ class PlottingMixin:
         # Set the x-axis of ax3 to hours
         ax1.set_xticks([])
         ax1.set_ylabel('Amplitude')
-        ax2.set_ylabel(f'Frequency (Hz)')
+        ax2.set_ylabel('Frequency (Hz)')
         ax4.set_ylabel('Amplitude (dB)')
 
         if suffix:
@@ -588,10 +595,11 @@ class PlottingMixin:
                 arrivals_p, arrivals_s = get_travel_times(event, self.get_current_params(), rec_lat, rec_lon)
                 src = self.sources.get(event, {})
                 origin_time = UTCDateTime(src.get("start_time"))
+                eq = get_earthquake(src) or {}
                 p_rel = (origin_time + arrivals_p[0].time) - window_start_utc if arrivals_p else None
                 s_rel = (origin_time + arrivals_s[0].time) - window_start_utc if arrivals_s else None
                 epi_dist_km = degrees2kilometers(locations2degrees(
-                    src.get("latitude"), src.get("longitude"), rec_lat, rec_lon))
+                    eq.get("latitude"), eq.get("longitude"), rec_lat, rec_lon))
                 t_rel = (origin_time + epi_dist_km / 1.5) - window_start_utc
 
                 for label, t_val, color in [("P", p_rel, 'red'), ("S", s_rel, 'blue'), ("T", t_rel, 'green')]:
@@ -664,7 +672,7 @@ class PlottingMixin:
 
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 6))
         extent = [offsets_km[0], offsets_km[-1], plot_time[-1], plot_time[0]]
-        im1 = ax1.imshow(sub_data.T, aspect='auto', extent=extent,
+        ax1.imshow(sub_data.T, aspect='auto', extent=extent,
                          cmap='seismic', interpolation='bilinear', vmin=-1.5, vmax=1.5)
         ax1.set_xlabel("Offset [km]", fontsize=12)
         ax1.set_ylabel("Time [s]", fontsize=12)
@@ -815,10 +823,11 @@ class PlottingMixin:
             arrivals_p, arrivals_s = get_travel_times(event, self.get_current_params(), rec_lat, rec_lon)
             src = self.sources.get(event, {})
             origin_time = UTCDateTime(src.get("start_time"))
+            eq = get_earthquake(src) or {}
             p_rel = (origin_time + arrivals_p[0].time) - window_start_utc if arrivals_p else None
             s_rel = (origin_time + arrivals_s[0].time) - window_start_utc if arrivals_s else None
             epi_dist_km = degrees2kilometers(locations2degrees(
-                src.get("latitude"), src.get("longitude"), rec_lat, rec_lon))
+                eq.get("latitude"), eq.get("longitude"), rec_lat, rec_lon))
             t_rel = (origin_time + epi_dist_km / 1.5) - window_start_utc
 
             for label, t_val in [("P", p_rel), ("S", s_rel), ("T", t_rel)]:
@@ -839,11 +848,11 @@ class PlottingMixin:
                                dx_meters=102.0, max_time_s=40.0,
                                station=None, event=None, suffix="", **kwargs):
         """
-        Enhanced version of the seismic plot optimized for the M2.7 Desertas earthquake,
-        as in Figure 7 of the paper.
-
-        Three panels: AGC-normalised wiggle plot, heatmap and stacked trace, with P, S
-        and T arrivals. Every ``channel_step``-th channel is used. The figure is saved to
+        Three-panel view of the loaded ``dfdas``: AGC-normalised wiggle plot, heatmap
+        and stacked trace, with P, S and T arrivals, titled with the event name. The data
+        is band-passed 0.5-20 Hz. Every ``channel_step``-th channel is used. For the cable
+        section with TauP phase curves, land-station and stack panels, use
+        ``plot_record_sections(agc=True, t_phase=True)``. The figure is saved to
         ``<figures_path>/Seismic_Plots/<event>_enhanced_section<suffix>.png``. ``dx_meters``
         and ``**kwargs`` are accepted for compatibility and not used.
         """
@@ -913,7 +922,7 @@ class PlottingMixin:
 
         self._draw_enhanced_phases(ax1, ax2, ax3, event, station, win.window_start_utc, max_time_s)
 
-        plt.suptitle(f"{event} - Seismic Record Section (M2.7 Desertas)", fontsize=14, fontweight='bold')
+        plt.suptitle(f"{event}", fontsize=14, fontweight='bold')
         plt.tight_layout()
 
         self._save_seismic_figure(fig, f"{event}_enhanced_section{suffix}.png", "Enhanced plot saved to: ")
@@ -933,6 +942,7 @@ class PlottingMixin:
             rec_lon = self.station_coordinates[ref_station]["longitude"]
             src = self.sources.get(event, {})
             origin_time = UTCDateTime(src.get("start_time"))
+            eq = get_earthquake(src) or {}
             arrivals_p, arrivals_s = get_travel_times(event, self.get_current_params(), rec_lat, rec_lon)
 
             if arrivals_p:
@@ -945,7 +955,7 @@ class PlottingMixin:
                 mark(s_rel, 'blue', 1.5, 0.7, 'S')
             # T-phase
             epi_dist_km = degrees2kilometers(locations2degrees(
-                src.get("latitude"), src.get("longitude"), rec_lat, rec_lon))
+                eq.get("latitude"), eq.get("longitude"), rec_lat, rec_lon))
             t_abs = origin_time + epi_dist_km / 1.5
             t_rel = t_abs - window_start_utc
             if 0 <= t_rel <= max_time_s:
@@ -958,7 +968,8 @@ class PlottingMixin:
     # ------------------------------------------------------------------
     _RECORD_PHASES = ('p', 'sP', 's', 'P', 'PP', 'S', 'SS', 'SKS')
 
-    def plot_record_sections(self, dataset=None, event=None, suffix=""):
+    def plot_record_sections(self, dataset=None, event=None, suffix="", agc=False,
+                             agc_window_s=2.0, t_phase=False, freqmin=None, freqmax=None):
         """Plot a vertical record section of the DAS cable for ``event``.
 
         The cable traces are drawn as a section with theoretical phase curves.
@@ -969,14 +980,22 @@ class PlottingMixin:
         ``verbose`` (exec_params), ``figures_path``, ``MSEED_path``,
         ``mseed_land_stations`` (path_params) and
         ``land_station_min_freq``/``land_station_max_freq`` (freq_params). The event
-        entry in ``sources`` needs latitude, longitude, depth, magnitude, time,
-        start_time, end_time and window_in.
+        entry in ``sources`` needs an ``earthquake`` dict (latitude, longitude, depth,
+        magnitude), start_time, end_time and window_in.
 
         Args:
             dataset: Stream to plot, or a dfdas DataFrame to convert. When None the
                      processor's loaded stream (or dfdas) is used.
             event: Key of the event in ``self.sources``.
             suffix: Appended to the output file name.
+            agc: Normalise each cable trace by its running RMS (automatic gain control,
+                 clipped to +-3), as in ``plot_seismic_enhanced``. Weak arrivals far
+                 along the cable then show as clearly as strong ones. The traces are
+                 copied first, so the processor's stream keeps its amplitudes.
+            agc_window_s: Length of the AGC window, in seconds.
+            t_phase: Also draw the hydroacoustic T phase (1.5 km/s from the epicentre).
+            freqmin, freqmax: Band-pass of the cable data. By default 0.5-30 Hz for a
+                 local earthquake and 0.01-0.1 Hz otherwise.
 
         Writes ``<figures_path>/<event>_record-section[_suffix]<STA-CHA...>.eps/.pdf``
         and runs ``./plot_GMTmap.sh`` for the map. Note that the cable stream is
@@ -986,14 +1005,17 @@ class PlottingMixin:
         station_coordinates = self.station_coordinates
 
         event_info = self.sources.get(event, {})
+        earthquake = get_earthquake(event_info)
+        if earthquake is None:
+            raise ValueError(f"{event}: plot_record_sections needs an event with an 'earthquake' dict.")
         cable_station = ep["station"]
 
         logger.info("Plotting record section.")
-        gmt_result = self._run_gmt_map(event, event_info)
+        gmt_result = self._run_gmt_map(event, earthquake)
 
         filename = f'{pp.get("figures_path")}/{event}_record-section{f"_{suffix}" if suffix else ""}'
 
-        local = self._is_local_event(event_info, cable_station)
+        local = self._is_local_event(earthquake, cable_station)
 
         if ep.get("verbose"):
             self._log_gmt_result(gmt_result)
@@ -1001,20 +1023,24 @@ class PlottingMixin:
         plt.rcParams['figure.dpi'] = 1200
 
         # Land station and source geometry
-        source_latitude = event_info.get("latitude")
-        source_longitude = event_info.get("longitude")
-        source_depth = event_info.get("depth")
+        source_latitude = earthquake.get("latitude")
+        source_longitude = earthquake.get("longitude")
+        source_depth = earthquake.get("depth")
         land_station = ep.get("land_station")
         station_lat = station_coordinates.get(land_station, {}).get("latitude")
         station_lon = station_coordinates.get(land_station, {}).get("longitude")
 
-        # Bandpass of the cable data depends on distance
+        # Bandpass of the cable data depends on distance, unless given
         if local:
             max_freq = 30
             min_freq = .5
         else:
             max_freq = .1
             min_freq = 0.01
+        if freqmin is not None:
+            min_freq = freqmin
+        if freqmax is not None:
+            max_freq = freqmax
 
         # One figure, sized for the number of side panels
         if ep.get("plot_stack"):
@@ -1044,10 +1070,11 @@ class PlottingMixin:
         logger.info(f'Arrivals: {arrivals_p}')
 
         # Time window: from window_in before the first P to the event duration
-        time_delta = event_info["window_in"] + (
+        window_in = event_info.get("window_in") or 0
+        time_delta = window_in + (
             UTCDateTime(event_info["end_time"]) - UTCDateTime(event_info["start_time"]))
         pdiff_time = UTCDateTime(event_info.get("start_time")) + arrivals_p[0].time
-        start_trim_time = pdiff_time - datetime.timedelta(seconds=event_info.get("window_in"))
+        start_trim_time = pdiff_time - datetime.timedelta(seconds=window_in)
         end_trim_time = start_trim_time + datetime.timedelta(seconds=time_delta)
 
         date_format = DateFormatter("%d-%m-%Y %H:%M:%S")
@@ -1062,6 +1089,10 @@ class PlottingMixin:
 
         st.filter("bandpass", freqmin=min_freq, freqmax=max_freq, corners=4, zerophase=True)
         st_every_other = self._decimate_for_section(st, local)
+        if agc:
+            st_every_other = Stream(traces=[tr.copy() for tr in st_every_other])
+            for tr in st_every_other:
+                tr.data = _agc_trace(tr.data, tr.stats.sampling_rate, agc_window_s)
 
         # Side panels: land station and/or cable stacks
 
@@ -1087,7 +1118,8 @@ class PlottingMixin:
         # Main panel: the cable section with phase curves
         ax0 = fig.add_subplot(gs[0])
         offset_traveltime_arrival = self._cable_arrival_curves(
-            i91, st_every_other, event_info, source_depth, source_latitude, source_longitude)
+            i91, st_every_other, event_info, source_depth, source_latitude, source_longitude,
+            t_phase=t_phase)
         self._draw_cable_section(
             fig, ax0, ax1[0] if ax1 is not None else None, st_every_other, event,
             offset_traveltime_arrival, time_delta, local)
@@ -1098,12 +1130,12 @@ class PlottingMixin:
         logger.info("Finished plotting record section.")
 
     @staticmethod
-    def _run_gmt_map(event, event_info):
-        """Run the GMT map script for the event and return the CompletedProcess."""
+    def _run_gmt_map(event, earthquake):
+        """Run the GMT map script for the earthquake and return the CompletedProcess."""
         return subprocess.run(["bash", "./plot_GMTmap.sh",
-                               str(event_info.get("longitude")),
-                               str(event_info.get("latitude")),
-                               f'"{str(event_info.get("magnitude"))} {event_info.get("depth")}km"',
+                               str(earthquake.get("longitude")),
+                               str(earthquake.get("latitude")),
+                               f'"{str(earthquake.get("magnitude"))} {earthquake.get("depth")}km"',
                                f'{str(event)}_map.ps'],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
@@ -1116,9 +1148,15 @@ class PlottingMixin:
         else:
             logger.warning("Bash script returned an error (return code %d).", result.returncode)
 
-    def _is_local_event(self, event_info, cable_station):
-        """True when the event is closer than 100 km to the cable station."""
-        dist_az_baz = gps2dist_azimuth(event_info['latitude'], event_info['longitude'],
+    def _is_local_event(self, earthquake, cable_station):
+        """True when the earthquake is closer than 100 km to the cable station.
+
+        An explicit ``local`` (True/False) in the earthquake dict wins over the distance."""
+        if earthquake.get("local") is not None:
+            local = bool(earthquake["local"])
+            logger.info(f"Earthquake set as {'local' if local else 'regional/teleseismic'} in sources.")
+            return local
+        dist_az_baz = gps2dist_azimuth(earthquake['latitude'], earthquake['longitude'],
                                        self.station_coordinates.get(cable_station)["latitude"],
                                        self.station_coordinates.get(cable_station)["longitude"])
         if dist_az_baz[0] < 100000:
@@ -1134,7 +1172,7 @@ class PlottingMixin:
         After this the first arrival (P) sits ``window_in`` seconds after the window start,
         and every other phase keeps its travel-time difference to P.  The values are seconds
         after the window start, not after the origin time."""
-        p_time = arrivals_p[0].time - event_info.get('window_in')
+        p_time = arrivals_p[0].time - (event_info.get('window_in') or 0)
         event_time = UTCDateTime(event_info.get('start_time'))
 
         for arr in arrivals_p:
@@ -1323,8 +1361,11 @@ class PlottingMixin:
         logger.debug("%s %s", "Unique arrivals", unique_phases)
 
     def _cable_arrival_curves(self, i91, st_every_other, event_info,
-                              source_depth, source_latitude, source_longitude):
+                              source_depth, source_latitude, source_longitude, t_phase=False):
         """Theoretical arrival time per phase along the cable.
+
+        With ``t_phase`` a ``"T"`` curve is added: the hydroacoustic phase, travelling at
+        1.5 km/s over the epicentral distance of each trace.
 
         Returns {phase: [[distance_km, time_s], ...]} where time_s is seconds after the start
         of the plotted data (the section's time axis).  All traces share one reference, so the
@@ -1360,6 +1401,11 @@ class PlottingMixin:
                     if arrival.name not in offset_traveltime_arrival:
                         offset_traveltime_arrival[arrival.name] = []
                     offset_traveltime_arrival[arrival.name].append([distance_km, round(origin_after_start + arrival.time, 3)])
+            if t_phase:
+                epi_dist_km = degrees2kilometers(locations2degrees(
+                    source_latitude, source_longitude, station_lat, station_lon))
+                offset_traveltime_arrival.setdefault("T", []).append(
+                    [tr.stats.distance / 1000, round(origin_after_start + epi_dist_km / 1.5, 3)])
         return offset_traveltime_arrival
 
     @staticmethod
@@ -1409,7 +1455,7 @@ class PlottingMixin:
             logger.warning("ObsPy drew the section on a different axes than the one created for it; "
                            "the phase curves are overlaid on the axes that holds the traces.")
 
-        section.set_title(f'{event} M{str(self.sources.get(event, {}).get("magnitude"))}')
+        section.set_title(f'{event} M{(get_earthquake(self.sources.get(event)) or {}).get("magnitude")}')
         overlay = section.twinx()
         overlay.sharey(section)
         if ax_side is not None:

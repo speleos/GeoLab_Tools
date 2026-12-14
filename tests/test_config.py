@@ -94,6 +94,13 @@ class LoadConfig(ConfigCase):
                          "the templates changed: a new undefined channel range, or the known one was fixed "
                          "(then empty KNOWN_UNDEFINED_RANGES)")
 
+    def test_the_template_events_pass_validate_sources(self):
+        from importlib import import_module
+        dp = import_module(f"{pkg.name}.das_processor")
+        self.quiet(config.init_config, self.dest)
+        _, sources = config.load_config(self.dest)
+        self.assertEqual(dp.validate_sources(sources), {})
+
     def test_missing_files_give_a_helpful_error(self):
         with self.assertRaises(FileNotFoundError) as caught:
             config.load_config(self.dest)

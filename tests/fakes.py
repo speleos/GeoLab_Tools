@@ -2,6 +2,7 @@
 small synthetic DAS data. Everything here is deterministic."""
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import fnmatch
 from typing import Any, NamedTuple
@@ -80,6 +81,9 @@ class FakeTrace:
 
     def times(self, kind=None):
         return np.arange(len(self.data))
+
+    def copy(self):
+        return copy.deepcopy(self)
 
     def write(self, path, **kwargs):
         self.written.append((path, kwargs))

@@ -95,3 +95,30 @@ class DegradeCoordinates(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Earthquakes(unittest.TestCase):
+    EQ = dict(latitude=32.0, longitude=-17.0, depth=10.0, magnitude=3.0)
+
+    def test_the_earthquake_dict_is_returned_as_given(self):
+        self.assertIs(coords.get_earthquake({"earthquake": self.EQ}), self.EQ)
+
+    def test_events_without_one_are_not_earthquakes(self):
+        for info in (None, {}, {"type": "whales", "latitude": 1.0}, {"mode": "seismic"}):
+            with self.subTest(info=info):
+                self.assertIsNone(coords.get_earthquake(info))
+                self.assertEqual(coords.missing_earthquake_fields(info or {}), [])
+
+    def test_the_old_flat_layout_is_still_read(self):
+        info = dict(self.EQ, type="seismic", local=False)
+        self.assertTrue(coords.is_legacy_earthquake(info))
+        self.assertEqual(coords.get_earthquake(info), dict(self.EQ, local=False))
+        self.assertFalse(coords.is_legacy_earthquake(dict(info, earthquake=self.EQ)))
+
+    def test_missing_and_empty_fields_are_reported(self):
+        info = {"earthquake": dict(latitude=1.0, longitude=" ", magnitude=None)}
+        self.assertEqual(coords.missing_earthquake_fields(info), ["longitude", "depth", "magnitude"])
+
+    def test_travel_times_refuse_an_event_that_is_not_an_earthquake(self):
+        with self.assertRaises(ValueError):
+            coords.get_travel_times("EV", {"sources": {"EV": {"start_time": "x"}}}, 0.0, 0.0)

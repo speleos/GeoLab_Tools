@@ -18,6 +18,49 @@ from ._log import TRACE
 logger = logging.getLogger(__name__)
 
 
+# Parameters of an earthquake, given as the "earthquake" dict of an event in sources.py
+EARTHQUAKE_FIELDS = ("latitude", "longitude", "depth", "magnitude")
+
+
+def get_earthquake(event_info: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The earthquake parameters of an event, or None when the event is not an earthquake.
+
+    An event is an earthquake when it has an ``"earthquake"`` dict with ``latitude``,
+    ``longitude``, ``depth`` (km) and ``magnitude``, and optionally ``local`` (bool,
+    overrides the 100 km distance test used by the plots). Its ``start_time`` is then
+    the origin time and the window is aligned on the P arrival.
+
+    The old layout, ``type: "seismic"`` with the four fields at the top level of the
+    event, is still read (``validate_sources`` and ``process_events`` warn about it).
+    """
+    if not event_info:
+        return None
+    eq = event_info.get("earthquake")
+    if eq is not None:
+        return eq
+    if is_legacy_earthquake(event_info):
+        eq = {k: event_info.get(k) for k in EARTHQUAKE_FIELDS}
+        if "local" in event_info:
+            eq["local"] = event_info["local"]
+        return eq
+    return None
+
+
+def is_legacy_earthquake(event_info: dict[str, Any]) -> bool:
+    """True for an event in the old layout: ``type: "seismic..."`` and no ``earthquake`` dict."""
+    return ("earthquake" not in event_info
+            and str(event_info.get("type") or "").startswith("seismic"))
+
+
+def missing_earthquake_fields(event_info: dict[str, Any]) -> list[str]:
+    """Required earthquake fields that are missing or empty ([] when not an earthquake)."""
+    eq = get_earthquake(event_info)
+    if eq is None:
+        return []
+    return [f for f in EARTHQUAKE_FIELDS
+            if eq.get(f) is None or (isinstance(eq.get(f), str) and not eq[f].strip())]
+
+
 def get_travel_times(
     event: str, global_params: dict[str, Any], rec_lat: float, rec_lon: float
 ) -> tuple[list, list]:
@@ -25,19 +68,22 @@ def get_travel_times(
     Compute theoretical P and S arrival times for an event at a receiver location.
 
     Parameters:
-    - event: key identifying the source event in the `sources` dictionary.
+    - event: key identifying the source event in the `sources` dictionary. The event
+      must be an earthquake (see ``get_earthquake``).
     - global_params: dict containing at least 'exec_params' and 'sources'.
     - rec_lat, rec_lon: receiver latitude and longitude in degrees.
 
     Returns:
     - arrivals_p, arrivals_s: lists of TauP arrival objects for P and S phases.
     """
-    sources = global_params['sources']
-    
+    eq = get_earthquake(global_params['sources'].get(event))
+    if eq is None:
+        raise ValueError(f"{event}: travel times need an event with an 'earthquake' dict.")
+
     #calculate theoretical arrival time
-    source_latitude = sources.get(event, {}).get("latitude")
-    source_longitude = sources.get(event, {}).get("longitude")
-    source_depth = sources.get(event, {}).get("depth")
+    source_latitude = eq.get("latitude")
+    source_longitude = eq.get("longitude")
+    source_depth = eq.get("depth")
     i91 = TauPyModel(model="iasp91")
     arrivals_p = i91.get_travel_times_geo(source_depth_in_km=source_depth, receiver_latitude_in_deg=rec_lat,\
                                               receiver_longitude_in_deg=rec_lon, source_latitude_in_deg=source_latitude,\

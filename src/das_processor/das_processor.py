@@ -33,7 +33,8 @@ from tqdm.auto import tqdm
 from ._log import _setup_logging, TRACE
 from .coords import (  # noqa: F401
     clear_coords_cache, degrade_coordinates, encode_station_name, get_azimuth_dip,
-    get_coordinates, get_travel_times,
+    get_coordinates, get_earthquake, get_travel_times, is_legacy_earthquake,
+    missing_earthquake_fields,
 )
 from .das_io import (  # noqa: F401
     convert_index_to_rel_time, create_time_axis, DASDataFrame, DictFile, find_DAS_files,
@@ -85,56 +86,90 @@ def create_global_params(defaults: Any, sources: Any, exec_params: dict[str, Any
         "clock_offset": defaults.clock_offset,
     }
 
+# Event modes. "load" (the default) cuts the window and loads it into the processor.
+LOAD_MODE = "load"
+EVENT_MODES = (LOAD_MODE, "time_lapse", "s3_download", "delete_data")
+# Modes that act on files rather than loading data into the processor
+_NO_LOAD_MODES = ("time_lapse", "s3_download", "delete_data")
+
+
+def _event_mode(source: Mapping[str, Any]) -> str:
+    """The event's mode; a missing or empty mode, and the old ``"seismic"``, mean ``"load"``."""
+    mode = source.get("mode") or LOAD_MODE
+    return LOAD_MODE if mode == "seismic" else mode
+
+
+def _source_dict(sources) -> Mapping[str, Any]:
+    """Accept the ``sources`` dict or the ``sources`` module that defines it."""
+    return sources if isinstance(sources, Mapping) else sources.sources
+
+
+def _event_field_errors(config: Mapping[str, Any]) -> list[str]:
+    """Problems with one event definition (an empty list when it is valid)."""
+    errors = []
+    mode = _event_mode(config)
+
+    if "start_time" not in config:
+        errors.append("Missing required field: 'start_time'")
+    if "window_duration" not in config and "end_time" not in config:
+        errors.append("Must have either 'window_duration' or 'end_time'")
+
+    if mode not in EVENT_MODES:
+        errors.append(f"Unknown mode {config.get('mode')!r}; use one of {', '.join(EVENT_MODES)}")
+    if config.get("mode") == "seismic":
+        errors.append("mode 'seismic' is deprecated: leave 'mode' out (or use 'load')")
+
+    if mode == "time_lapse":
+        for field in ("end_time", "window_duration"):
+            if config.get(field) is None:
+                errors.append(f"time_lapse events need '{field}'")
+    elif mode == "s3_download":
+        for field in ("end_time", "s3_bucket", "endpoint_url", "DAS_data_path"):
+            if field not in config:
+                errors.append(f"s3_download events need '{field}'")
+
+    if mode not in ("s3_download", "delete_data") and "channel_ranges" not in config:
+        errors.append("Missing required field: 'channel_ranges'")
+
+    eq = config.get("earthquake")
+    if eq is not None and not isinstance(eq, Mapping):
+        errors.append("'earthquake' must be a dict")
+    elif is_legacy_earthquake(config):
+        errors.append("type 'seismic' with top-level coordinates is deprecated: put latitude, "
+                      "longitude, depth and magnitude in an 'earthquake' dict")
+    if eq is None or isinstance(eq, Mapping):
+        for field in missing_earthquake_fields(config):
+            errors.append(f"Earthquake missing required field: '{field}'")
+
+    return errors
+
+
 def validate_sources(sources) -> dict:
     """
-    Validates a dictionary of source configurations against defined rules:
-    1. Must have 'start_time' and either 'window_duration' or 'end_time'.
-    2. Entries with type 'seismic' must have 'magnitude', 'latitude', 'longitude', and 'depth'.
-    3. All entries except 's3_download' and 'delete_data' mode must have 'channel_ranges'.
-    4. All entries must have 'type' and 'mode'.
-    
-    Returns a dictionary of error messages for each entry.
+    Check every event definition and return ``{event: [error messages]}`` for the
+    events with problems (an empty dict when all are valid). ``sources`` is the
+    ``sources`` dict or the ``sources`` module.
+
+    Rules:
+    1. Each event needs 'start_time' and either 'window_duration' or 'end_time'.
+    2. 'mode' is optional (default "load"); otherwise one of EVENT_MODES.
+       time_lapse needs 'end_time' and 'window_duration'; s3_download needs
+       'end_time', 's3_bucket', 'endpoint_url' and 'DAS_data_path'.
+    3. Every event except s3_download and delete_data needs 'channel_ranges'.
+    4. An 'earthquake' dict needs 'latitude', 'longitude', 'depth' and 'magnitude'.
+    5. The old layout (mode/type "seismic", earthquake fields at the top level) is
+       reported as deprecated; it still runs.
     """
     validation_errors = {}
-
-    for name, config in sources.sources.items():
-        errors = []
-        
-        # Requirement 1: Each entry must have 'start_time' and either 'window_duration' or 'end_time'
-        if "start_time" not in config:
-            errors.append("Missing required field: 'start_time'")
-        
-        has_window = "window_duration" in config
-        has_end = "end_time" in config
-        if not (has_window or has_end):
-            errors.append("Must have either 'window_duration' or 'end_time'")
-            
-        # Requirement 2: Entries of type 'seismic' must have magnitude, latitude, longitude, and depth
-        if config.get("type") == "seismic":
-            for field in ["magnitude", "latitude", "longitude", "depth"]:
-                if field not in config:
-                    errors.append(f"Seismic entry missing required field: '{field}'")
-                    
-        # Requirement 3: All entries except 's3_download' and 'delete_data' must have 'channel_ranges' and 'type'
-        if config.get("mode") not in ("s3_download", "delete_data"):
-            if "type" not in config:
-                errors.append("Missing required field: 'type'")
-            if "channel_ranges" not in config:
-                errors.append("Missing required field: 'channel_ranges'")
-        
-        # Requirement 4: All entries must have 'mode'
-        if "mode" not in config:
-            errors.append("Missing required field: 'mode'")
-                
-        if len(errors) != 0:
+    for name, config in _source_dict(sources).items():
+        errors = _event_field_errors(config)
+        if errors:
             validation_errors[name] = errors
-
     return validation_errors
 
 def validate_source_channel_ranges(
     events_to_process: list[str], global_params: dict
 ) -> None:
-    excluded_modes = {"time_lapse", "s3_download", "delete_data"}
     sources = global_params.get("sources", {})
     channel_ranges = global_params.get("channel_ranges", {})
 
@@ -142,8 +177,7 @@ def validate_source_channel_ranges(
         if event not in sources:
             continue
         source = sources[event]
-        event_mode = source.get("mode")
-        if event_mode in excluded_modes:
+        if _event_mode(source) in _NO_LOAD_MODES:
             continue
 
         source_type = source.get("channel_ranges")
@@ -152,29 +186,49 @@ def validate_source_channel_ranges(
                 f"{event}: '{source_type}' does not exist in the defined channel_ranges."
             )
 
-def _validate_seismic_event_fields(
+def _check_station(events_to_process: list[str], global_params: dict) -> None:
+    """Earthquakes need ``exec_params["station"]`` in ``station_coordinates`` (for the P arrival)."""
+    sources = global_params.get("sources", {})
+    station = global_params.get("exec_params", {}).get("station")
+    station_coordinates = global_params.get("station_coordinates", {})
+    if station in station_coordinates:
+        return
+    for event in events_to_process:
+        source = sources.get(event)
+        if source is not None and _event_mode(source) == LOAD_MODE and get_earthquake(source):
+            raise KeyError(f"{event}: exec_params['station'] = {station!r} is not a key of "
+                           "station_coordinates; earthquakes need it for the P arrival.")
+
+
+def _validate_event_fields(
     events_to_process: list[str], global_params: dict
 ) -> None:
-    """Require seismic source metadata only for selected seismic events."""
-    required_fields = ("magnitude", "latitude", "longitude", "depth")
+    """Check the fields the selected events need before anything runs.
+
+    Raises ValueError for an earthquake without its parameters or a time_lapse event
+    without 'end_time'/'window_duration'; warns about the deprecated "seismic" layout.
+    """
     sources = global_params.get("sources", {})
 
     for event in events_to_process:
         source = sources.get(event)
-        if source is None or source.get("type") != "seismic":
+        if source is None:
             continue
 
-        missing_fields = [
-            field
-            for field in required_fields
-            if source.get(field) is None
-            or (isinstance(source.get(field), str) and not source[field].strip())
-        ]
+        if source.get("mode") == "seismic":
+            logger.warning(f"{event}: mode 'seismic' is deprecated; leave 'mode' out (or use 'load').")
+        if is_legacy_earthquake(source):
+            logger.warning(f"{event}: type 'seismic' with top-level coordinates is deprecated; "
+                           "put latitude, longitude, depth and magnitude in an 'earthquake' dict.")
+
+        missing_fields = missing_earthquake_fields(source)
         if missing_fields:
-            raise ValueError(
-                f"{event}: seismic events require "
-                f"{', '.join(missing_fields)}."
-            )
+            raise ValueError(f"{event}: earthquakes require {', '.join(missing_fields)}.")
+
+        if _event_mode(source) == "time_lapse":
+            missing = [f for f in ("end_time", "window_duration") if source.get(f) is None]
+            if missing:
+                raise ValueError(f"{event}: time_lapse events require {', '.join(missing)}.")
 
 
         
@@ -184,15 +238,11 @@ def _validate_seismic_event_fields(
 ###### Event processing functions ######
 ########################################
 
-# Modes that act on files rather than loading data into the processor
-_NO_LOAD_MODES = ("time_lapse", "s3_download", "delete_data")
-
-
 def _run_event_mode(DAS: DASProcessor, event: str, event_mode: str) -> bool:
     """Run the step selected by the event's ``mode`` and report whether data was loaded.
 
     Modes: "time_lapse" (processed window by window), "s3_download", "delete_data";
-    anything else loads the event's data. The first three load nothing, so they
+    "load" (and any other value) loads the event's data. The first three load nothing, so they
     always return False.
     """
     success = False
@@ -218,6 +268,8 @@ def _run_event_mode(DAS: DASProcessor, event: str, event_mode: str) -> bool:
         logger.info(f"Deleting data for event: {event}")
         DAS.delete_event_data(event)
     else:
+        if event_mode != LOAD_MODE:
+            logger.warning(f"Unknown mode {event_mode!r} for {event}: loading the data as for 'load'.")
         # Load event (check if files exist, load data, populate metadata)
         logger.info(f"Loading event data for event: {event} in mode: {event_mode}")
         success = DAS.load_event_data(event, mode=event_mode)
@@ -263,7 +315,8 @@ def process_events(events_to_process: list[str], global_params: dict[str, Any]):
     logger.debug('#############################')
 
     validate_source_channel_ranges(events_to_process, global_params)
-    _validate_seismic_event_fields(events_to_process, global_params)
+    _validate_event_fields(events_to_process, global_params)
+    _check_station(events_to_process, global_params)
 
     if not any(event in sources for event in events_to_process):
         logger.error(f"List of events to process ({events_to_process}) did not match any event in sources.py.")
@@ -281,8 +334,8 @@ def process_events(events_to_process: list[str], global_params: dict[str, Any]):
         else:
             logger.info(f'Working on event: {event}.')
 
-        logger.info(f'#########################\n#########################\n\n')
-        logger.info(f'Processing event {event}. station: {station},station_coordinates: {station_coordinates[station]}')
+        logger.info('#########################\n#########################\n\n')
+        logger.info(f'Processing event {event}. station: {station}, station_coordinates: {station_coordinates.get(station)}')
 
         start_time_event = time.time()
 
@@ -290,8 +343,8 @@ def process_events(events_to_process: list[str], global_params: dict[str, Any]):
         DAS = DASProcessor(global_params)
         DAS.event_info = sources.get(event, {})
 
-        # Get the operation mode, defaulting to 'seismic' if not specified
-        event_mode = DAS.event_info.get("mode", "")
+        # Get the operation mode ("load" when not specified)
+        event_mode = _event_mode(DAS.event_info)
         logger.info(f"Event mode: {event_mode}")
 
         with DAS.temporary_event_paths(event):
@@ -334,6 +387,7 @@ class DASProcessor(PlottingMixin):
         self.trace_header = global_params.get('trace_header', {})
         self.freq_params = global_params.get('freq_params', {})
         self.clock_offset = global_params.get('clock_offset',0)
+        self.gps_locked = None   # set per event: the source's "GPS", corrected by the file header
 
         self.stationxml_params = {}
         self.dfdas_decimation_steps = []    
@@ -544,32 +598,26 @@ class DASProcessor(PlottingMixin):
         start_times, window_duration = self.get_time_lapse_windows()
         self.duration = window_duration # Set window length for the processor
 
-        events_path = self.path_params.get("events_path")
-        event_safe = event.replace(" ", "_")
-
         # 2. Iterate through windows
         for i, start_dt in enumerate(tqdm(start_times, desc="Time lapse windows")):
-            suffix = f"_{start_dt.strftime('%Y%m%d_%H%M')}"
-            target_hdf5 = os.path.join(events_path, f"{event_safe}{suffix}.hdf5")
-
-            # Check if we should skip before loading raw data
-            if os.path.exists(target_hdf5):
-                logger.info(f"Window {i+1}/{len(start_times)}: Skipping (Already exists: {os.path.basename(target_hdf5)})")
-                continue
+            # The suffix names this window's files: its HDF5 export and the chain's outputs
+            self.filename_suffix = f"_{start_dt.strftime('%Y%m%d_%H%M')}"
+            window_hdf5 = self._event_hdf5_path(event)
 
             logger.info(f"\n--- Processing Window {i+1}/{len(start_times)}: {start_dt} ---")
-            
+            if os.path.exists(window_hdf5):
+                logger.info(f"Window {i+1}/{len(start_times)} already exported: loading {window_hdf5}")
+
             # Update the start time for this iteration
             self.datetime_start = start_dt
-            
-            # 3. Load data for this specific window
-            # This triggers check_data_access -> get_roi_step -> actual loading
+
+            # 3. Load data for this specific window: from its HDF5 export if there is one,
+            # otherwise from the raw files (and exported when save_DFDAS is on)
             success = self.load_event_data(event, mode="time_lapse")
-            
+
             if success:
                 # 4. Execute the chain for this window
                 # We pass a suffix so plots/files are named uniquely
-                self.filename_suffix = suffix
                 self.run_process_chain(suffix=self.filename_suffix)
                 
                 # Clean up memory/cache for next window
@@ -577,8 +625,16 @@ class DASProcessor(PlottingMixin):
                 self.dfdas = None
             else:
                 logger.warning(f"Skipping window {i+1} due to loading error.")
-    
+
+        self.filename_suffix = ""
         return False
+
+    def _event_hdf5_path(self, event):
+        """Where the event's window is exported: ``<events_path>/<event>.hdf5``, spaces
+        replaced by underscores. A time_lapse window adds its suffix (``_YYYYmmdd_HHMM``)."""
+        events_path = self.path_params.get("events_path") or "."
+        suffix = self.filename_suffix if _event_mode(self.event_info) == "time_lapse" else ""
+        return os.path.join(events_path, f'{event.replace(" ", "_")}{suffix}.hdf5')
 
     def delete_event_data(self, event, dry_run=True):
         """Delete raw DAS files overlapping the event's configured time range.
@@ -638,7 +694,7 @@ class DASProcessor(PlottingMixin):
                 os.remove(filepath)
             logger.info(f"Deleted {len(files)} DAS files for event {event}.")
 
-        return
+        return files
 
     def load_event_data(self, event, mode='seismic', replace_DAS=False):
         """
@@ -656,8 +712,8 @@ class DASProcessor(PlottingMixin):
         # reset decimation history
         self._reset_decimation_history(domain='dfdas')
 
-        # Accessing sources (ensure sources is available globally or passed in)
-        self.acquisition_params["gps_status"] = self.sources.get(event, {}).get("GPS", False)
+        # What the event definition says about the clock; the file header may correct it
+        self.gps_locked = bool(self.sources.get(event, {}).get("GPS", False))
         
         # 2. Get initial trim times
         if mode != "time_lapse":
@@ -678,13 +734,14 @@ class DASProcessor(PlottingMixin):
             return False 
         
         # 4. Handle Stale GPS Logic
-        # We check if the GPS status changed after looking at the file headers
-        if self.acquisition_params.get("gps_status") == True:
-            if self.sources.get(event, {}).get("GPS") == False:
-                logger.warning("GPS information was stale. Recalculating start times.")
-                figsize, self.datetime_start, self.duration = self.calculate_trim_times(event, station)
-                # Re-locate files with updated time
-                self.locate_event_data(event)
+        # The event says the clock was not GPS-locked, but the file header says it was:
+        # the clock offset must not be applied, so recompute the window.
+        if not self.gps_locked and self._header_gps_locked() and mode != "time_lapse":
+            logger.warning("GPS information was stale. Recalculating start times.")
+            self.gps_locked = True
+            self.figsize, self.datetime_start, self.duration = self.calculate_trim_times(event, station)
+            # Re-locate files with updated time
+            self.locate_event_data(event)
 
         # 5. Check if we found anything
         if not self.files:
@@ -710,8 +767,7 @@ class DASProcessor(PlottingMixin):
 
         events_path = self.path_params.get("events_path")
         experiment_path = self.path_params.get("experiment_path")
-        # replace spaces with underscores in event name for filename
-        hdf5_file = f'{events_path}/{event.replace(" ", "_")}.hdf5'
+        hdf5_file = self._event_hdf5_path(event)
 
         self.event=event
 
@@ -745,6 +801,20 @@ class DASProcessor(PlottingMixin):
             self.get_roi_step(experiment_path, self.datetime_start)
 
         return self.files, self.roi_step, self.first_chan, self.last_chan
+
+    def _header_gps_locked(self) -> bool:
+        """True when the file header's GPS status (``acquisition_params["gps_status"]``) is 0.
+
+        OptoDAS codes: 0 = GPS locked, other values (e.g. 6) = no GPS. A boolean is
+        not a header code, so it never counts as locked.
+        """
+        status = self.acquisition_params.get("gps_status")
+        if status is None or isinstance(status, (bool, np.bool_)):
+            return False
+        try:
+            return int(status) == 0
+        except (TypeError, ValueError):
+            return False
 
     def get_roi_step(self, path, datetime_start):
         """
@@ -794,43 +864,34 @@ class DASProcessor(PlottingMixin):
         Stores results in self.figsize, self.datetime_start, and self.duration.
         """
 
-        ap = self.acquisition_params
         ep = self.exec_params
         einfo = self.event_info
         if station is None:
             station = ep.get("station")
 
-        if einfo.get("window_duration") is None:
+        window_duration = einfo.get("window_duration")
+        if window_duration is None:
             # the times are strings in sources.py; UTCDateTime - UTCDateTime is seconds
-            einfo["window_duration"] = UTCDateTime(einfo.get("end_time")) - UTCDateTime(einfo.get("start_time"))
+            window_duration = UTCDateTime(einfo.get("end_time")) - UTCDateTime(einfo.get("start_time"))
             logger.warning(f"`window_duration` was not set for {event}. Calculated from `start_time` and `end_time`.")
+        window_in = einfo.get("window_in") or 0
+        earthquake = get_earthquake(einfo)
 
-        if self.roi_step is None:
-            logger.warning("ROI step is not set. Attempting to retrieve from loaded data.")
-            self.roi_step = self.filemeta['demodSpec']['roiDec'][0]
-            if self.roi_step is None:
-                logger.warning("ROI step could not be retrieved from current dfdas data."
-                                 " Attempting to retrieve from files.")
-                experiment_path = self.path_params.get("experiment_path")
-                start_time = UTCDateTime(einfo.get("start_time")).datetime
-                self.get_roi_step(experiment_path, start_time)
-            if self.roi_step is None:
-                logger.error("ROI step could not be determined. Please check the data files.")
-                raise ValueError("ROI step is not set and could not be retrieved from files.")
-
-        logger.info(f'Processing event {event}, of the type {einfo.get("type")}')
+        logger.info(f'Processing event {event}'
+                    + (' (earthquake)' if earthquake else f', of the type {einfo.get("type")}'))
         logger.info('Calculating trim times and figure sizes...')
 
-        # Determine clock offset based on GPS status stored in the class
-        if ap.get("gps_status"):
+        # Determine clock offset: none when the clock was GPS-locked
+        gps_locked = self.gps_locked if self.gps_locked is not None else bool(einfo.get("GPS", False))
+        if gps_locked:
             self.clock_offset = 0
         else:
             if self.clock_offset == 0:
-                logger.warning(f"No GPS timing reported, but clock was not corrected.\n"
-                      f"Revise 'clock_offset' parameter in defaults.py")
+                logger.warning("No GPS timing reported, but clock was not corrected.\n"
+                      "Revise 'clock_offset' parameter in defaults.py")
 
-        # Logic for Seismic vs Other types
-        if einfo.get("type", "").startswith('seismic'):
+        # Earthquakes: the window is aligned on the P arrival; other events start at start_time
+        if earthquake:
             self.figsize = (10, 3)
             # Assuming get_travel_times is an external helper
             arrivals_p, arrivals_s = get_travel_times(
@@ -842,16 +903,18 @@ class DASProcessor(PlottingMixin):
             
             # Calculate start time with offset
             base_time = UTCDateTime(einfo.get("start_time"))
-            trim_time = base_time + arrivals_p[0].time - einfo.get("window_in") + datetime.timedelta(seconds=self.clock_offset)
+            if not arrivals_p:
+                raise ValueError(f"{event}: TauP found no P arrival at station {station}.")
+            trim_time = base_time + arrivals_p[0].time - window_in + datetime.timedelta(seconds=self.clock_offset)
             logger.info(f'Time offset correction of {self.clock_offset}s applied.')
         else:
             self.figsize = (10, 8)
-            trim_time = UTCDateTime(einfo.get("start_time")) - einfo.get("window_in")
+            trim_time = UTCDateTime(einfo.get("start_time")) - window_in
             logger.info("Time offset not corrected.")
 
         # Store results in the class instance
         self.datetime_start = trim_time.datetime
-        self.duration = datetime.timedelta(seconds=einfo.get("window_duration") + einfo.get("window_in"))
+        self.duration = datetime.timedelta(seconds=window_duration + window_in)
 
         logger.info(f'Datetime start: {self.datetime_start}')
         return self.figsize, self.datetime_start, self.duration
@@ -860,7 +923,7 @@ class DASProcessor(PlottingMixin):
         """
         Trims the DAS data to the specified time window.
         """
-        window_in = pd.to_timedelta(self.event_info.get("window_in"), unit='s')
+        window_in = pd.to_timedelta(self.event_info.get("window_in") or 0, unit='s')
         window_duration = pd.to_timedelta(self.event_info.get("window_duration"), unit='s')
         start_time = pd.to_datetime(self.event_info.get("start_time"))
 
@@ -886,15 +949,13 @@ class DASProcessor(PlottingMixin):
         
         einfo = self.event_info
         event_type = einfo.get("type")
-        event_mode = einfo.get("mode")
 
         is_special_type = event_type in ['spectrogram', 'whales', 'spectrogram_currents']
-        #local_hdf5 = f'{pp.get("events_path")}/{event}.hdf5'
-        # replace spaces with underscores in event name for filename
-        local_hdf5 = f'{pp.get("events_path")}/{event.replace(" ", "_")}.hdf5'
+        # the exported window (for time_lapse, this window's file)
+        local_hdf5 = self._event_hdf5_path(event)
 
         # 1. Logic to decide WHERE to load from
-        if is_special_type or event_mode == "time_lapse" or replace_DAS:
+        if is_special_type or replace_DAS:
             self.files, ch_idx, samples = find_DAS_files(
                 pp.get("experiment_path"), channels=channels, 
                 start=datetime_start, duration=duration, load_file_from_start=False
@@ -925,7 +986,7 @@ class DASProcessor(PlottingMixin):
         self.dfdas = DASDataFrame(self.dfdas, meta=self.dfdas.meta)
 
         # 2. Sanity check using acquisition_params (updated by previous methods)
-        if einfo.get("GPS") and ap.get('gps_status') != 0:
+        if einfo.get("GPS") and not self._header_gps_locked():
             logger.warning("Event defined as having locked GPS, but file header indicates otherwise.\nClock offset should be calculated.")
 
         logger.debug(f'chIndex: {ch_idx}')
@@ -934,25 +995,22 @@ class DASProcessor(PlottingMixin):
         # 3. Store Metadata
         self.filemeta = get_filemeta(self.files[0], 2)
 
-        # 3.1 update self.roi_step in case it was not set before
-        if self.roi_step is None:
+        # 3.1 update self.roi_step in case it was not set before (0 means not set)
+        if not self.roi_step:
             logger.warning("ROI step was not set upon loading. Retrieving from file metadata.")
             self.roi_step = self.filemeta['demodSpec']['roiDec'][0]
             ap["roi_step"] = self.roi_step
 
-        # 3.2 Update self.first_chan and self.last_chan if they were not set before
-        if self.first_chan is None:
-            logger.warning("First channel was not set upon loading. Retrieving from file metadata.")
-            self.first_chan = self.filemeta['header']['channels'][0]
-            ap["first_chan"] = self.first_chan
-        if self.last_chan is None:
+        # 3.2 Update self.last_chan if it was not set before (0 means not set; the
+        # first channel can legitimately be 0, so it is not checked)
+        if not self.last_chan:
             logger.warning("Last channel was not set upon loading. Retrieving from file metadata.")
             self.last_chan = self.filemeta['header']['channels'][-1]
             ap["last_chan"] = self.last_chan
 
         # 4. Save if required
-        if ep.get("save_DFDAS") and event_mode != "time_lapse":
-            os.makedirs(pp.get("events_path"), exist_ok=True)
+        if ep.get("save_DFDAS"):
+            os.makedirs(os.path.dirname(local_hdf5), exist_ok=True)
             file_exists = os.path.exists(local_hdf5)
             
             if file_exists and not replace_DAS:
@@ -1048,7 +1106,7 @@ class DASProcessor(PlottingMixin):
 
         if offset_range_key not in self.offset_ranges:
             logger.warning(f"Offset range key '{offset_range_key}' not found in offset_ranges.")
-            logger.warning(f"No changes made to dfdas.")
+            logger.warning("No changes made to dfdas.")
             return
 
         #1. create the offsets array
@@ -1079,7 +1137,7 @@ class DASProcessor(PlottingMixin):
         missing_channels= set(offsets) - set(subset_dfdas)
         if missing_channels:
             # create a map of missing channels to their corresponding offset ranges for better clarity
-            plot_channel_map = self.plot_channel_map(offsets, original_offsets)
+            self.plot_channel_map(offsets, original_offsets)
 
             logger.warning(f"{len(missing_channels)} requested channels were not found in self.dfdas and were skipped: {sorted(list(missing_channels))}")
             logger.info(f"Successfully extracted: {len(subset_dfdas)} channels.")
@@ -1345,7 +1403,6 @@ class DASProcessor(PlottingMixin):
 
         reference_signal = self.dfdas[reference_channel].to_numpy()
         sampling_rate = 1.0 / self.dfdas.meta['dt']
-        max_lag_samples = int(max_lag_seconds * sampling_rate) 
         lags = sps.correlation_lags(len(reference_signal), len(reference_signal), mode='full') / sampling_rate
         valid_indices = np.where(np.abs(lags) <= max_lag_seconds)
         trimmed_lags = lags[valid_indices]
@@ -1528,9 +1585,7 @@ class DASProcessor(PlottingMixin):
 
         # 1. Setup local references and shorthand
         ep = self.exec_params
-        pp = self.path_params
-        ap = self.acquisition_params
-        
+
         # Ensure params is a dict even if None/list was passed
         p = params if isinstance(params, dict) else {}
 

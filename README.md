@@ -98,8 +98,7 @@ Add an entry to `sources` in `sources.py`. The key is the event name:
 sources = {
     "STATIONXML_20260413": {
         "start_time": "2026-04-13T00:00:00",
-        "type": "seismic",
-        "magnitude": 2.3, "latitude": 31.51, "longitude": -16.21, "depth": 0.0,
+        "earthquake": {"latitude": 31.51, "longitude": -16.21, "depth": 0.0, "magnitude": 2.3},
         "window_in": 0,
         "window_duration": 30,
         "GPS": True,
@@ -119,22 +118,28 @@ sources = {
 
 | Field | Meaning |
 |---|---|
-| `start_time` | Reference time, ISO format. For `type: "seismic"` this is the earthquake origin time; for any other type it is the start of the window |
-| `type` | `"seismic"` computes the P arrival with TauP at the reference station (needs `magnitude`, `latitude`, `longitude`, `depth`) and cuts the window around it. Any other value cuts `start_time - window_in` directly. The types `"spectrogram"`, `"whales"` and `"spectrogram_currents"` always read the raw files for the window; other types first look for a prepared `<event>.hdf5` in `events_path` |
-| `window_in` | Seconds to include **before** the P arrival (seismic) or before `start_time` (other types) |
-| `window_duration` | Seconds to include after that point. Total length is `window_in + window_duration`. For `type: "time_lapse"` it is the duration of each temporal slice, and processing is repeated until `end_time` is reached |
-| `end_time` | Reference time, ISO format. For `type: "time_lapse"` this marks the time of the last slice of length `window_duration` to be processed |
-| `GPS` | `True` if the interrogator clock was GPS-locked. If `False`, `clock_offset` is applied to the start time |
-| `local` | `True` Defines if an earthquake is local or not. For `type: "seismic"` this changes plotting parameters |
+| `start_time` | Reference time, ISO format. For an earthquake this is the origin time; for any other event it is the start of the window |
+| `earthquake` | Optional. Makes the event an earthquake: a dict with `latitude`, `longitude`, `depth` (km) and `magnitude`, and optionally `local` (see below). The P arrival is computed with TauP at `exec_params["station"]` and the window is cut around it. Without it the window is `start_time - window_in` |
+| `type` | Optional. The types `"spectrogram"`, `"whales"` and `"spectrogram_currents"` always read the raw files for the window; other events first look for a prepared `<event>.hdf5` in `events_path` (for `time_lapse`, one file per window) |
+| `window_in` | Seconds to include **before** the P arrival (earthquakes) or before `start_time` (other events). Default 0 |
+| `window_duration` | Seconds to include after that point. Total length is `window_in + window_duration`. For `mode: "time_lapse"` it is the duration of each temporal slice, and processing is repeated until `end_time` is reached |
+| `end_time` | Reference time, ISO format. For `mode: "time_lapse"` this marks the end of the last slice of length `window_duration` to be processed |
+| `GPS` | `True` if the interrogator clock was GPS-locked. If `False`, `clock_offset` is applied to the start time, unless the file header shows the GPS was locked after all (status 0) |
 | `channel_ranges` | Name of an entry in `channel_ranges` in `defaults.py`. Validated at start-up: unknown names raise an error |
 | `DAS_data_path` | Folder with the raw files (sub-folders named `YYYYMMDD`). Overrides `path_params["experiment_path"]` for this event only |
 | `mseed_output_path` | Overrides `path_params["MSEED_path"]` for this event |
 | `events_path` | Overrides `path_params["events_path"]` (where the cut event HDF5 is cached) |
 | `save_DAS_event` | `True`/`False` overrides `exec_params["save_DFDAS"]` for this event, but does not overwrite existing files |
-| `mode` | Optional. See [Other event modes](#other-event-modes). Leave out for a normal event |
+| `mode` | Optional. See [Other event modes](#other-event-modes). Leave out (or use `"load"`) for a normal event |
 | `process_chain` | Optional list of processing steps (below) |
 
 Path overrides are applied while the event runs and restored afterwards, so events with different data folders can be processed in one call.
+
+In the `earthquake` dict, `local` (`True`/`False`) sets whether the record-section plots treat the earthquake as local. Without it, earthquakes closer than 100 km to `exec_params["station"]` are local.
+
+`validate_sources(sources)` checks every event and returns `{event: [problems]}` (empty when all are valid). `process_events` checks the events it is asked to run before it starts.
+
+> **Older `sources.py` files.** Events with `"type": "seismic"` and `latitude`, `longitude`, `depth` and `magnitude` at the top level, and `"mode": "seismic"`, still run, with a deprecation warning. Move the four fields into an `earthquake` dict and drop `type`/`mode`.
 
 ### The process chain
 
@@ -161,15 +166,33 @@ Commonly used operations:
 | `save_dfdas_file` | `params` | Saves `dfdas` to HDF5 |
 | `extract_channel_subset` | `offset_range_key` | Keeps the channels of a named entry in `offset_ranges` |
 | `fk_filter` | `vmin`, `vmax`, `sigma`, `taper`, `dtype` | Apparent-velocity (frequency-wavenumber) pass filter on `dfdas`, in place |
-| `plot_seismic_section` / `plot_seismic_2d` / `plot_seismic_zoom` / `plot_seismic_enhanced` | `channel_step`, `start_offset_km`, `end_offset_km`, `max_time_s`, `scale_factor`, ... | Record sections (use travel-time phases, so they expect a `seismic` event) |
+| `plot_seismic_section` / `plot_seismic_2d` / `plot_seismic_zoom` / `plot_seismic_enhanced` | `channel_step`, `start_offset_km`, `end_offset_km`, `max_time_s`, `scale_factor`, ... | Quick record sections of the loaded `dfdas` (use travel-time phases, so they expect an earthquake). `plot_seismic_enhanced` draws three panels titled with the event name: AGC-normalised wiggles, a heatmap and the stacked trace, band-passed 0.5-20 Hz, with P, S and T marks |
 | `plot_spectrogram` | `freq_type` | Spectrogram plots |
 | `calculate_hilbert_envelope` | `params` | Envelope calculation and plot |
 | `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
-| `plot_record_sections` | `dataset` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces |
+| `plot_record_sections` | `dataset`, `agc`, `agc_window_s`, `t_phase`, `freqmin`, `freqmax` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces. See [Record section options](#record-section-options) |
 | `detect_whales` | `species`, `template`, `detection_mode`, `detection`, `spectrogram`, ... | Baleen whale call detection; see [Whale call detection](#whale-call-detection) |
 | `download_waveform_data` | `station_code`, `starttime`, `endtime`, `network`, `channel`, ... | Download land-station waveforms from an EIDA node |
 
 Use `help(DASProcessor.<method>)` for the full list of arguments.
+
+#### Record section options
+
+`plot_record_sections` can do what `plot_seismic_enhanced` does, on the full record section (TauP phase curves per trace, land-station and stack panels, EPS/PDF output):
+
+| Argument | Default | Effect |
+|---|---|---|
+| `agc` | `False` | Automatic gain control: each cable trace is divided by its running RMS and clipped to ±3, so weak arrivals far along the cable show as clearly as strong ones. Applied to copies; `DAS.mseed_stream` keeps its amplitudes |
+| `agc_window_s` | `2.0` | Length of the AGC window, in seconds |
+| `t_phase` | `False` | Adds the hydroacoustic T phase: 1.5 km/s over each trace's epicentral distance |
+| `freqmin`, `freqmax` | 0.5-30 Hz (local), 0.01-0.1 Hz (otherwise) | Band-pass of the cable traces. `plot_seismic_enhanced` uses 0.5-20 Hz |
+
+`exec_params["plot_section_colour"]` fills the wiggles (the enhanced plot's heatmap) and `plot_stack` adds stacked traces. The equivalent of the enhanced plot is:
+
+```python
+{"operation": "plot_record_sections",
+ "params": {"agc": True, "t_phase": True, "freqmin": 0.5, "freqmax": 20}},
+```
 
 ## Running events
 
@@ -189,7 +212,7 @@ exec_params = {
     "station": "FIMU",          # key of station_coordinates, used for epicentral distance
     "land_station": "PMAR",
     "network": "5V",            # key of trace_header
-    "clock_offset": clock_offset,   # seconds, used when an event has "GPS": False
+    "clock_offset": defaults.clock_offset,   # seconds, used when an event has "GPS": False
 
     "save_DFDAS": True,         # cache the cut window as <events_path>/<event>.hdf5
     "save_figures": True,
@@ -211,8 +234,8 @@ print(DAS.dfdas.shape)        # (samples, channels)
 What `process_events` does for every event in the list:
 
 1. Looks up the event in `sources` (unknown names are reported and skipped).
-2. Works out the time window (TauP travel times for seismic events, clock offset when `GPS` is `False`).
-3. Reads the channels selected by `channel_ranges`, either from the cached event HDF5 in `events_path` (if present) or from the raw files in `DAS_data_path`.
+2. Works out the time window (TauP travel times for earthquakes, clock offset when `GPS` is `False`).
+3. Reads the channels selected by `channel_ranges`, either from the cached event HDF5 in `events_path` (if present) or from the raw files in `DAS_data_path`, and writes that HDF5 when `save_DFDAS` is on.
 4. Runs the event's `process_chain`, if it has one.
 5. Logs what it does (see [Logging and verbosity](#logging-and-verbosity)).
 
@@ -220,7 +243,7 @@ What `process_events` does for every event in the list:
 
 Run it with `python run.py`, or paste it into a notebook.
 
-> `exec_params["station"]` must be a key of `station_coordinates`, and `exec_params["network"]` a key of `trace_header`.
+> `exec_params["station"]` must be a key of `station_coordinates` when an earthquake is processed, and `exec_params["network"]` a key of `trace_header`.
 
 ## Other event modes
 
@@ -228,7 +251,9 @@ Set `"mode"` in the event to change what `process_events` does.
 
 ### `time_lapse`: many consecutive windows
 
-Cuts the interval `start_time` to `end_time` into windows of `window_duration` seconds and runs the process chain on every window. Windows that already exist in `events_path` are skipped, and each window's outputs get a unique suffix such as `_20260413_0000`.
+Cuts the interval `start_time` to `end_time` into windows of `window_duration` seconds and runs the process chain on every window. Each window's outputs get a unique suffix such as `_20260413_0000`.
+
+Each window is first looked for as `<events_path>/<event>_<YYYYmmdd_HHMM>.hdf5`. If it was already exported, it is loaded from that file and the raw data is not read. Otherwise it is cut from the raw files and, when `save_DFDAS` (or the event's `save_DAS_event`) is `True`, exported to that file, so a later run with a different process chain starts from the exported windows. Exporting long windows of many channels takes a lot of disk space; set `"save_DAS_event": False` to skip it.
 
 ```python
 "TIMELAPSE_20260413": {
@@ -237,7 +262,7 @@ Cuts the interval `start_time` to `end_time` into windows of `window_duration` s
     "end_time": "2026-04-13T01:00:00",
     "window_duration": 30,
     "window_in": 0,
-    "type": "seismic", "GPS": True,
+    "GPS": True,
     "channel_ranges": "mseed_A",
     "DAS_data_path": "/mnt/DATA_dphi",
     "mseed_output_path": "/tmp/mseed",
@@ -464,7 +489,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 
 | What | Where |
 |---|---|
-| Cut event window (cache) | `<events_path>/<event>.hdf5`, written when `save_DFDAS` is `True`. On later runs this file is loaded instead of the raw data. To force a reload from raw data, call `DAS.load_event_data(event, replace_DAS=True)` |
+| Cut event window (cache) | `<events_path>/<event>.hdf5`, or `<events_path>/<event>_<YYYYmmdd_HHMM>.hdf5` for each `time_lapse` window, written when `save_DFDAS` is `True`. On later runs this file is loaded instead of the raw data. To force a reload from raw data, call `DAS.load_event_data(event, replace_DAS=True)` |
 | MiniSEED | `path_params["MSEED_path"]`, or the event's `mseed_output_path` |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |

@@ -8,6 +8,7 @@ pkg = package()
 dp = pkg.das_processor
 
 CHAIN = [{"operation": "x"}]
+EQ = dict(latitude=32.0, longitude=-17.0, depth=10.0, magnitude=3.0)
 S3_EVENT = dict(mode="s3_download", s3_bucket="b", endpoint_url="u", DAS_data_path="/d",
                 start_time="a", end_time="b")
 
@@ -72,7 +73,7 @@ class ProcessEventsCase(unittest.TestCase):
             UTCDateTime=lambda v: f"UTC({v})", get_data_from_S3=s3,
             _setup_logging=lambda verbose=None: owner.calls.append(("setup_logging", verbose)),
             validate_source_channel_ranges=lambda ev, gp: owner.calls.append(("validate_ranges", tuple(ev))),
-            _validate_seismic_event_fields=lambda ev, gp: owner.calls.append(("validate_fields", tuple(ev))))
+            _validate_event_fields=lambda ev, gp: owner.calls.append(("validate_fields", tuple(ev))))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -95,7 +96,7 @@ class Dispatch(ProcessEventsCase):
         result = self.run_events(["E1"], {"E1": dict(process_chain=CHAIN)})
         self.assertEqual(result.id, 1)
         self.assertEqual([c for c in self.calls if c[0] in ("load", "chain")],
-                         [("load", 1, "E1", ""), ("chain", 1)])
+                         [("load", 1, "E1", "load"), ("chain", 1)])
         self.assertTrue(self.logs.has("Shape of DAS data (samples x channels): (100, 10)"))
 
     def test_settings_are_logged_and_checked_before_any_event_is_touched(self):
@@ -115,9 +116,14 @@ class Dispatch(ProcessEventsCase):
         self.assertNotIn("chain", self.names())
         self.assertTrue(self.logs.has("Event processing failed or no data was found for event: E1", "ERROR"))
 
-    def test_the_mode_string_is_passed_to_the_loader(self):
+    def test_the_old_seismic_mode_loads_like_the_default(self):
         self.run_events(["E1"], {"E1": dict(mode="seismic", process_chain=CHAIN)})
-        self.assertIn(("load", 1, "E1", "seismic"), self.calls)
+        self.assertIn(("load", 1, "E1", "load"), self.calls)
+
+    def test_an_unknown_mode_warns_and_loads(self):
+        self.run_events(["E1"], {"E1": dict(mode="sesimic", process_chain=CHAIN)})
+        self.assertIn(("load", 1, "E1", "sesimic"), self.calls)
+        self.assertTrue(self.logs.has("Unknown mode 'sesimic' for E1", "WARNING"))
 
     def test_modes_that_do_not_load_data_are_not_reported_as_failures(self):
         """time lapse, S3 download and delete never load data; success must not look like an error."""
@@ -144,7 +150,7 @@ class SkippedEvents(ProcessEventsCase):
         self.run_events(["NOPE", "E1"], {"E1": {}})
         self.assertTrue(self.logs.has("NOPE not in list of defined events", "WARNING"))
         self.assertTrue(self.logs.has("Valid events are:\nE1"))
-        self.assertIn(("load", 1, "E1", ""), self.calls)
+        self.assertIn(("load", 1, "E1", "load"), self.calls)
 
     def test_nothing_matching_returns_none(self):
         for events in (["NOPE"], []):
@@ -154,9 +160,15 @@ class SkippedEvents(ProcessEventsCase):
                 self.assertTrue(self.logs.has("did not match any event in sources.py", "ERROR"))
                 self.assertNotIn("init", self.names())
 
-    def test_a_missing_station_is_reported_as_a_key_error(self):
-        with self.assertRaises(KeyError):
-            self.run_events(["E1"], {"E1": {}}, station="XXX")
+    def test_a_missing_station_is_reported_as_a_key_error_for_earthquakes(self):
+        with self.assertRaises(KeyError) as ctx:
+            self.run_events(["E1"], {"E1": dict(earthquake=EQ)}, station="XXX")
+        self.assertIn("XXX", str(ctx.exception))
+        self.assertNotIn("init", self.names(), "checked before any event runs")
+
+    def test_events_that_need_no_station_run_without_one(self):
+        self.run_events(["E1"], {"E1": dict(S3_EVENT)}, station="XXX")
+        self.assertIn("s3", self.names())
 
 
 class S3Download(ProcessEventsCase):
@@ -247,3 +259,46 @@ class ChainRunner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ValidateSources(unittest.TestCase):
+    BASE = dict(start_time="2026-01-01", window_duration=10, channel_ranges="A")
+
+    def check(self, **event):
+        return dp.validate_sources({"E": dict(self.BASE, **event)}).get("E", [])
+
+    def test_a_plain_event_and_an_earthquake_are_valid(self):
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.check(earthquake=EQ), [])
+
+    def test_the_module_or_the_dict_is_accepted(self):
+        class Module:
+            sources = {"E": dict(self.BASE)}
+        self.assertEqual(dp.validate_sources(Module), {})
+        self.assertEqual(dp.validate_sources(Module.sources), {})
+
+    def test_an_incomplete_earthquake_is_reported(self):
+        errors = self.check(earthquake=dict(latitude=1.0, longitude=2.0))
+        self.assertEqual(errors, ["Earthquake missing required field: 'depth'",
+                                  "Earthquake missing required field: 'magnitude'"])
+
+    def test_the_old_seismic_layout_is_reported_as_deprecated(self):
+        errors = self.check(mode="seismic", type="seismic", **EQ)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all("deprecated" in e for e in errors))
+
+    def test_unknown_modes_and_incomplete_mode_settings_are_reported(self):
+        self.assertIn("Unknown mode", self.check(mode="sesimic")[0])
+        self.assertEqual(self.check(mode="time_lapse"), ["time_lapse events need 'end_time'"])
+        errors = dp.validate_sources({"S": dict(mode="s3_download", start_time="a", end_time="b")})["S"]
+        self.assertEqual(errors, ["s3_download events need 's3_bucket'", "s3_download events need 'endpoint_url'",
+                                  "s3_download events need 'DAS_data_path'"])
+
+    def test_the_event_check_before_a_run_raises_for_bad_selected_events_only(self):
+        gp = dict(sources={"BAD": dict(self.BASE, earthquake=dict(latitude=1.0)), "OK": dict(self.BASE),
+                           "TL": dict(self.BASE, mode="time_lapse")})
+        dp._validate_event_fields(["OK"], gp)
+        with self.assertRaisesRegex(ValueError, "BAD: earthquakes require longitude, depth, magnitude"):
+            dp._validate_event_fields(["BAD"], gp)
+        with self.assertRaisesRegex(ValueError, "TL: time_lapse events require end_time"):
+            dp._validate_event_fields(["TL"], gp)

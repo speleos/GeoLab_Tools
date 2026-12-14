@@ -30,7 +30,8 @@ class ProcCase(unittest.TestCase):
         p = dp.DASProcessor.__new__(dp.DASProcessor)
         state = dict(exec_params={"station": "STA"}, path_params={"experiment_path": "/data", "events_path": "/events"},
                      acquisition_params={}, sources={}, event_info={}, dfdas=None, mseed_stream=None,
-                     dfdas_decimation_steps=[], roi_step=4, clock_offset=0.0, station_coordinates={})
+                     dfdas_decimation_steps=[], roi_step=4, clock_offset=0.0, station_coordinates={},
+                     gps_locked=None)
         state.update(attrs)
         p.__dict__.update(state)
         return p
@@ -114,7 +115,8 @@ class LoadEventData(ProcCase):
         self.assertEqual(self.calls, [("trim", "EV", "STA"), ("locate", "EV"), ("channels", "EV"), ("load", "EV", True)])
         self.assertEqual((p.event, p.dfdas), ("EV", "DATA"))
         self.assertEqual(p.figsize, (10, 8))
-        self.assertIs(p.acquisition_params["gps_status"], True)
+        self.assertIs(p.gps_locked, True)
+        self.assertNotIn("gps_status", p.acquisition_params, "the header code is not overwritten by the source flag")
 
     def test_new_data_starts_from_a_clean_state_including_the_decimation_history(self):
         """Used to stop with AttributeError: the helper that resets the history did not exist."""
@@ -162,11 +164,27 @@ class LoadEventData(ProcCase):
 
         def locate(event):
             original_locate(event)
-            p.acquisition_params["gps_status"] = True            # the file header says GPS is locked
+            p.acquisition_params["gps_status"] = 0               # OptoDAS code 0: the file header says GPS is locked
         p.locate_event_data = locate
         p.load_event_data("EV")
         self.assertEqual([c[0] for c in self.calls], ["trim", "locate", "trim", "locate", "channels", "load"])
         self.assertTrue(self.logs.has("GPS information was stale", "WARNING"))
+        self.assertIs(p.gps_locked, True)
+
+    def test_an_unlocked_header_is_not_mistaken_for_a_locked_one(self):
+        """Header code 6 means no GPS; it used to be read as 'locked' because it is truthy."""
+        for status in (6, 1, True):
+            with self.subTest(status=status):
+                p = self.loader(sources={"EV": {"GPS": False}})
+                original_locate = p.locate_event_data
+
+                def locate(event, p=p, original_locate=original_locate, status=status):
+                    original_locate(event)
+                    p.acquisition_params["gps_status"] = status
+                p.locate_event_data = locate
+                p.load_event_data("EV")
+                self.assertEqual([c[0] for c in self.calls], ["trim", "locate", "channels", "load"])
+                self.assertIs(p.gps_locked, False)
 
 
 class TrimTimes(ProcCase):
@@ -174,13 +192,14 @@ class TrimTimes(ProcCase):
 
     def trim(self, event=None, **attrs):
         info = dict(self.EVENT if event is None else event)
-        p = self.processor(event_info=info, acquisition_params={"gps_status": True}, **attrs)
+        attrs.setdefault("gps_locked", True)
+        p = self.processor(event_info=info, **attrs)
         return p, p.calculate_trim_times("EV")
 
     def test_the_duration_is_computed_from_string_times_when_no_window_duration_is_given(self):
         """The event definitions hold strings; subtracting them used to raise TypeError."""
         p, (figsize, start, duration) = self.trim()
-        self.assertEqual(p.event_info["window_duration"], 15.5 * 3600)
+        self.assertNotIn("window_duration", p.event_info, "the event definition is not modified")
         self.assertEqual(duration, dt.timedelta(seconds=15.5 * 3600 + 10))
         self.assertTrue(self.logs.has("`window_duration` was not set for EV", "WARNING"))
 
@@ -197,9 +216,20 @@ class TrimTimes(ProcCase):
     def test_gps_status_decides_whether_the_clock_offset_applies(self):
         p, _ = self.trim(dict(self.EVENT, window_duration=1), clock_offset=2.5)
         self.assertEqual(p.clock_offset, 0)
-        p = self.processor(event_info=dict(self.EVENT, window_duration=1), acquisition_params={"gps_status": 0}, clock_offset=0)
-        p.calculate_trim_times("EV")
+        p, _ = self.trim(dict(self.EVENT, window_duration=1), gps_locked=False, clock_offset=0)
         self.assertTrue(self.logs.has("No GPS timing reported", "WARNING"))
+
+    def test_without_a_load_the_event_gps_flag_is_used(self):
+        p, _ = self.trim(dict(self.EVENT, window_duration=1, GPS=False), gps_locked=None, clock_offset=2.5)
+        self.assertEqual(p.clock_offset, 2.5)
+        p, _ = self.trim(dict(self.EVENT, window_duration=1, GPS=True), gps_locked=None, clock_offset=2.5)
+        self.assertEqual(p.clock_offset, 0)
+
+    def test_a_missing_window_in_counts_as_zero(self):
+        event = {k: v for k, v in self.EVENT.items() if k != "window_in"}
+        _, (_, start, duration) = self.trim(dict(event, window_duration=600))
+        self.assertEqual(start, dt.datetime(2026, 4, 12, 8, 30))
+        self.assertEqual(duration, dt.timedelta(seconds=600))
 
 
 class DeleteEventData(ProcCase):
@@ -280,3 +310,79 @@ class DeleteEventData(ProcCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TimeLapseWindows(ProcCase):
+    """Each window is exported to <events_path>/<event>_<YYYYmmdd_HHMM>.hdf5 and, once there, loaded from it."""
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.info = {"mode": "time_lapse", "start_time": "2026-04-13 00:00:00", "end_time": "2026-04-13 01:00:00",
+                     "window_duration": 1800, "GPS": True}
+
+    def proc(self, **attrs):
+        return self.processor(event_info=dict(self.info), path_params={"experiment_path": "/raw",
+                                                                         "events_path": self.tmp.name}, **attrs)
+
+    def test_the_window_file_name_carries_the_suffix_only_in_time_lapse(self):
+        import os
+        p = self.proc(filename_suffix="_20260413_0030")
+        self.assertEqual(p._event_hdf5_path("MY EV"), os.path.join(self.tmp.name, "MY_EV_20260413_0030.hdf5"))
+        p.event_info = {}
+        self.assertEqual(p._event_hdf5_path("MY EV"), os.path.join(self.tmp.name, "MY_EV.hdf5"))
+
+    def test_every_window_is_loaded_and_processed_even_if_already_exported(self):
+        import os
+        open(os.path.join(self.tmp.name, "EV_20260413_0000.hdf5"), "w").close()
+        p = self.proc(filename_suffix="")
+        seen = []
+
+        def load(event, mode=None):
+            seen.append((mode, p.filename_suffix, os.path.exists(p._event_hdf5_path(event))))
+            return True
+        p.load_event_data = load
+        p.run_process_chain = lambda suffix="": seen.append(("chain", suffix))
+        # datetimes stand in for UTCDateTime: the loop compares, adds timedeltas and uses strftime
+        with patched(dp, UTCDateTime=dt.datetime.fromisoformat, tqdm=lambda it, **k: it):
+            p.process_time_lapse("EV")
+        self.assertEqual(seen, [("time_lapse", "_20260413_0000", True), ("chain", "_20260413_0000"),
+                                ("time_lapse", "_20260413_0030", False), ("chain", "_20260413_0030")])
+        self.assertTrue(self.logs.has("already exported: loading"))
+        self.assertEqual(p.filename_suffix, "")
+
+    def run_load(self, window_exists, save=True):
+        import os
+        p = self.proc(filename_suffix="_20260413_0000", exec_params={"save_DFDAS": save}, channels=np.arange(3),
+                      datetime_start=dt.datetime(2026, 4, 13), duration=1800, roi_step=4, first_chan=0, last_chan=10)
+        window = p._event_hdf5_path("EV")
+        if window_exists:
+            open(window, "w").close()
+        calls = []
+
+        class Frame:
+            meta = {}
+            columns = mock.Mock(to_numpy=lambda: np.arange(3))
+
+        with patched(dp, find_DAS_files=lambda path, **k: (calls.append(("raw", path)), (["raw.h5"], [0], [0]))[1],
+                     get_data_indexes=lambda f: (calls.append(("local", f)), ([0], [0]))[1],
+                     load_DAS_files=lambda files, *a, **k: Frame(),
+                     DASDataFrame=lambda df, meta=None: df,
+                     get_filemeta=lambda f, n: {},
+                     save_to_DAS_file=lambda df, path, *a, **k: (calls.append(("save", path)), [path])[1]):
+            p.load_dfdas_file("EV")
+        return calls, window, os
+
+    def test_an_exported_window_is_loaded_from_its_file(self):
+        calls, window, _ = self.run_load(window_exists=True)
+        self.assertEqual(calls, [("local", window)])
+
+    def test_a_new_window_is_read_raw_and_exported(self):
+        calls, window, _ = self.run_load(window_exists=False)
+        self.assertEqual(calls, [("raw", "/raw"), ("save", window)])
+
+    def test_without_save_dfdas_nothing_is_exported(self):
+        calls, _, _ = self.run_load(window_exists=False, save=False)
+        self.assertEqual(calls, [("raw", "/raw")])
