@@ -928,6 +928,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.20** (December 2026)
+
+- The `sources.py` template has a new example event, `EXTERNAL_CORRELATION`: `correlate_external` with an external MiniSEED file (a channel and 20 neighbours on each side, 2-10 Hz, lags up to 2 s), then `plot_external_correlation`. It is a separate event because it needs a file of your own.
+
 **0.4.19** (December 2026)
 
 - The `sources.py` template's `EQ_20260413` event also calculates and plots the autocorrelation of each loaded channel, lags up to 5 s in 2-10 Hz (`calculate_autocorrelation`, `plot_autocorrelation`).

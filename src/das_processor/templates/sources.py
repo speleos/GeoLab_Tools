@@ -40,6 +40,19 @@ sources={
 		]
 	},
 
+"EXTERNAL_CORRELATION": # correlates DAS channels with an external record (hydrophone, seismometer, ...)
+                        # and finds the channel that matches it best; the external file must cover the window
+	{"start_time": '2026-04-13 08:30:00.0',
+	"window_in": 0, "window_duration": 300, "GPS": True, "channel_ranges": 'mseed_A',
+	'process_chain':[
+		{"operation":'correlate_external', "params":{"signal": './EXTERNAL/hydrophone.mseed',  # any file ObsPy reads
+		                                             "trace_id": None,  # e.g. 'XX.HYD..HDH' (default: the first trace)
+		                                             "channel": 1000, "n_neighbours": 20,  # and 20 loaded channels on each side
+		                                             "max_lag_s": 2, "freqmin": 2, "freqmax": 10}},
+		{"operation":'plot_external_correlation', "params":{}},  # best channel, correlation and lag along the cable
+		]
+	},
+
 "EQ_RECORD_SECTION": # an earthquake plotted as a record section, with the location map (cartopy and ./plot_GMTmap.sh)
 	{"start_time": '2026-04-13 08:30:00.0',  # origin time
 	"end_time": '2026-04-13 08:32:00.0',
