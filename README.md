@@ -209,6 +209,8 @@ Commonly used operations:
 | `plot_nsd` | `nsd`, `labels`, `statistic`, `band`, `filename`, `title`, `xlim`, `ylim` | Plots NSD files or tables in one figure, one colour each; without `nsd`, the last `calculate_nsd` |
 | `calculate_coherence_matrix` | `channel_range`, `channel_step` (1), `freqmin`, `freqmax`, `segment_s` (10), `overlap` (0.5), `window`, `write` (True) | Coherence between every pair of channels, averaged over a band; returns the matrix as a DataFrame; see [Coherence matrix](#coherence-matrix) |
 | `plot_coherence_matrix` | `matrix`, `filename`, `title`, `distance` (True), `cmap` | Plots a coherence matrix (default: the last one) against cable distance |
+| `correlate_external` | `signal`, `channel`, `n_neighbours` (0), `max_lag_s` (1), `freqmin`, `freqmax`, `absolute` (True), `trace_id`, `write` (True) | Correlates channels around `channel` with an external record and returns the best channel; see [Correlation with an external signal](#correlation-with-an-external-signal) |
+| `plot_external_correlation` | `result`, `filename`, `title`, `distance` | Plots the last (or a given) `correlate_external` result |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
 | `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
@@ -356,6 +358,29 @@ plot_nsd(["NSD/EV1_NSD_spectrogram_*.csv", "NSD/EV2_NSD_land_0-800.csv"],
 m = DAS.calculate_coherence_matrix(channel_range="coastal", freqmin=2, freqmax=10, segment_s=5)
 DAS.plot_coherence_matrix(m)
 m.loc[500, 600]            # coherence between channels 500 and 600
+```
+
+#### Correlation with an external signal
+
+`correlate_external` correlates DAS channels with a record from another sensor (a hydrophone, seismometer, tide gauge, ...) and finds the channel that matches it best. It tries `channel` and `n_neighbours` loaded channels on each side of it.
+
+- **External signal:** an ObsPy Trace or Stream, a file ObsPy can read (`trace_id` picks the trace), a pandas Series with a DatetimeIndex, or an array with `fs` and `starttime`. Times are UTC.
+- **Alignment:** both records are cut to the time they overlap and put on the sample times of the slower one; the faster one is low-pass filtered (zero phase, 0.4 x the lower rate) and interpolated, so different rates and sub-sample start offsets are handled. Both are then detrended, tapered and, with `freqmin`/`freqmax`, band-passed.
+- **Correlation:** the normalised cross-correlation (from -1 to 1) within +-`max_lag_s`. Each channel gets its peak value and lag; a positive lag means the DAS records the signal later. Channels are ranked by the absolute peak, so a polarity flip (strain rate against pressure, say) still counts; `absolute=False` ranks by the signed value.
+- **Result:** an `ExternalCorrelation` with `best_channel`, `correlation`, `lag_s` and `table` (per channel: `distance_m`, `correlation`, `lag_s`, `zero_lag`), kept in `self.external_correlation`. The table is also written to `<correlation_path>/<event><suffix>_xcorr_<trace>_ch<channel>.csv` (`path_params["correlation_path"]`, default `./CORRELATION/`; `write=False` skips it).
+
+`plot_external_correlation` draws the peak correlation along the cable with the best channel marked, the cross-correlation function of the best channel, and the two records over time, with the DAS shifted by the lag (and inverted when the correlation is negative). The figure goes to `<figures_path>/<event><suffix>_xcorr_<channel>.png` and `.pdf`.
+
+```python
+r = DAS.correlate_external("HYD/XX.HYD..HDH.mseed", channel=5000, n_neighbours=50,
+                           max_lag_s=2, freqmin=2, freqmax=20)
+r.best_channel, r.correlation, r.lag_s
+DAS.plot_external_correlation()
+```
+
+```python
+{"operation": "correlate_external", "params": {"signal": "HYD/XX.HYD..HDH.mseed", "channel": 5000, "n_neighbours": 50}},
+{"operation": "plot_external_correlation", "params": {}},
 ```
 
 ## Running events
@@ -573,6 +598,7 @@ These do not need a processor or an event, and can be imported from `das_process
 | `station_xml_creation(stream, global_params)` | Write a StationXML file for a `Stream` |
 | `plot_nsd(files, ...)`, `read_nsd(path)`, `compute_nsd(data, fs, ...)`, `write_nsd(...)` | Noise spectral density files and plots (see [Noise spectral density](#noise-spectral-density)) |
 | `compute_coherence_matrix(data, fs, ...)`, `plot_coherence_matrix(matrix, ...)`, `read_coherence(path)`, `write_coherence(...)` | Coherence matrices on any array, their files and plots (see [Coherence matrix](#coherence-matrix)) |
+| `plot_external_correlation(result, ...)`, `ExternalCorrelation` | Plot and result type of `correlate_external`; `das_processor.correlation` also has `align`, `xcorr` and `read_table` |
 
 ## Whale call detection
 
@@ -661,6 +687,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | SEG-Y | `path_params["SGY_path"]/<event><suffix>.sgy` (`dfdas_to_su` with `segy=True`) |
 | Noise spectral density | `path_params["nsd_path"]/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv` (`calculate_nsd`); plot `path_params["figures_path"]/<event><suffix>_NSD.png/.pdf` (`plot_nsd`) |
 | Coherence matrix | `path_params["coherence_path"]/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`calculate_coherence_matrix`); plot `path_params["figures_path"]/<event><suffix>_coherence.png/.pdf` |
+| External correlation | `path_params["correlation_path"]/<event><suffix>_xcorr_<trace>_ch<channel>.csv` (`correlate_external`); plot `path_params["figures_path"]/<event><suffix>_xcorr_<channel>.png/.pdf` |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
@@ -728,6 +755,7 @@ src/das_processor/
     su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
     nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
     coherence.py       coherence matrix between channels (compute, write, read, plot)
+    correlation.py     correlation with an external signal (align, xcorr, plot)
     convert.py         converts older sources.py files (das-processor convert-sources)
     stationxml.py      StationXML creation
     filters.py         decimation and anti-alias filters
@@ -753,6 +781,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.5** (December 2026)
+
+- `correlate_external` and `plot_external_correlation`: correlation of DAS channels with an external record (Trace, Stream, file, Series or array), with time alignment across sampling rates, and the best channel around a given one. New `path_params["correlation_path"]`.
 
 **0.4.4** (December 2026)
 

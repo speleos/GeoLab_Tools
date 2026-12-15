@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
-    __version__ = "0.4.4"
+    __version__ = "0.4.5"
 
 from .config import init_config, init_whale_templates, load_config
 
@@ -63,6 +63,7 @@ _EXPORTS = {
     ),
     ".maps": ("plot_event_map",),
     ".nsd": ("compute_nsd", "plot_nsd", "read_nsd", "write_nsd"),
+    ".correlation": ("ExternalCorrelation", "plot_external_correlation"),
     ".coherence": ("compute_coherence_matrix", "plot_coherence_matrix", "read_coherence", "write_coherence"),
     ".convert": ("convert_sources",),
     ".stationxml": ("station_xml_creation",),
@@ -115,6 +116,7 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
     from .filters import get_cheby2_coeffs, zerophase_chebyshev_lowpass_filter
     from .maps import plot_event_map
     from .nsd import compute_nsd, plot_nsd, read_nsd, write_nsd
+    from .correlation import ExternalCorrelation, plot_external_correlation
     from .coherence import compute_coherence_matrix, plot_coherence_matrix, read_coherence, write_coherence
     from .s3 import get_data_from_S3
     from .stationxml import station_xml_creation

@@ -33,6 +33,7 @@ from obspy.taup import TauPyModel
 from .coords import get_earthquake, get_travel_times
 from .maps import plot_event_map
 from . import coherence as _coherence
+from . import correlation as _correlation
 from . import nsd as _nsd
 
 logger = logging.getLogger(__name__)
@@ -395,6 +396,36 @@ class PlottingMixin:
         fig = _coherence.plot_coherence_matrix(matrix, filename=filename, title=title,
                                                distance=distance, cmap=cmap, show=show)
         logger.info(f"Coherence matrix plot saved to {filename}.png/.pdf")
+        return fig
+
+    def plot_external_correlation(self, result=None, filename=None, title=None, distance=True,
+                                  event=None, suffix="", show=True):
+        """Plot the result of ``correlate_external``: peak correlation against channel,
+        the cross-correlation of the best channel, and both records over time.
+
+        Args:
+            result: An ``ExternalCorrelation`` (default: the last ``correlate_external``).
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_xcorr_<channel>``); PNG and PDF.
+            title: Default: the event, best channel, correlation and lag.
+            distance: Cable distance on the first panel instead of channel numbers.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there is no result.
+        """
+        result = self.external_correlation if result is None else result
+        if result is None:
+            logger.warning("No external correlation to plot: run correlate_external().")
+            return None
+        if filename is None:
+            event = event or self.event or "external"
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}"
+                                            f"_xcorr_{result.meta.get('channel', result.best_channel)}")
+        fig = _correlation.plot_external_correlation(result, filename=filename, title=title,
+                                                     distance=distance, show=show)
+        logger.info(f"External correlation plot saved to {filename}.png/.pdf")
         return fig
 
     def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r'):

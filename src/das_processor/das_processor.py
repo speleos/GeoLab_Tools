@@ -50,7 +50,7 @@ from .plotting import PlottingMixin
 from .s3 import get_data_from_S3  # noqa: F401
 from .scaling import check_int32_scaling, INT32_MAX, INT32_SCALES  # noqa: F401
 from .stationxml import station_xml_creation  # noqa: F401
-from . import coherence, nsd, su
+from . import coherence, correlation, nsd, su
 from .whale import (
     DetectionParams, SpectrogramParams, WhaleResult, as_params, detect_baleen_whales,
     format_report, resolve_template,
@@ -410,6 +410,7 @@ class DASProcessor(PlottingMixin):
         self.nsd_tables = []         # and its tables (metadata in DataFrame.attrs)
         self.coherence_matrix = None  # last calculate_coherence_matrix (DataFrame)
         self.coherence_file = None
+        self.external_correlation = None  # last correlate_external (ExternalCorrelation)
         
         # New attributes to store parameters calculated during processing
         self.datetime_start = None
@@ -1863,6 +1864,156 @@ class DASProcessor(PlottingMixin):
         logger.info(f"Coherence matrix of {channels.size} channels ({label}), "
                     f"{freqs[0]:g}-{freqs[-1]:g} Hz, {n_segments} segments{where}")
         return table
+
+    def correlate_external(self, signal, channel, n_neighbours=0, max_lag_s=1.0, freqmin=None,
+                           freqmax=None, absolute=True, fs=None, starttime=None, trace_id=None,
+                           event=None, suffix=None, output_dir=None, write=True):
+        """Correlate DAS channels with an external signal (hydrophone, seismometer, ...)
+        and find the channel that correlates best (see ``das_processor.correlation``).
+
+        The channel ``channel`` and ``n_neighbours`` loaded channels on each side of it
+        are each correlated with the external signal, over the time both cover, at the
+        lower of the two sampling rates, after detrending and the optional band-pass.
+
+        Args:
+            signal: An ObsPy Trace or Stream, a file ObsPy can read (MiniSEED, SAC, ...),
+                a pandas Series with a DatetimeIndex, or an array with ``fs`` and
+                ``starttime``.
+            channel: DAS channel at the centre of the search (the nearest loaded
+                channel when it is not loaded).
+            n_neighbours: Channels on each side of ``channel`` to try as well (0: only
+                ``channel``).
+            max_lag_s: Largest time shift searched, in seconds.
+            freqmin, freqmax: Band-pass in Hz applied to both records (one of them
+                gives a high- or low-pass).
+            absolute: Rank channels by the absolute correlation (a polarity flip, as
+                between strain rate and pressure, still counts); False ranks by the
+                signed value.
+            fs, starttime: Sampling rate (Hz) and start time of an array ``signal``.
+            trace_id: Trace to use from a Stream or file (e.g. ``"XX.HYD..HDH"``;
+                default: the first).
+            event, suffix: For the file name (default: the loaded event and the
+                time-lapse window suffix).
+            output_dir: Folder instead of ``path_params["correlation_path"]``
+                (default ``./CORRELATION/``).
+            write: Write the per-channel table to
+                ``<event><suffix>_xcorr_<trace>_ch<channel>.csv``.
+
+        Returns an ``ExternalCorrelation``: ``best_channel``, ``correlation``,
+        ``lag_s`` (positive: the DAS records the signal later) and ``table`` (one row
+        per channel: ``distance_m``, ``correlation``, ``lag_s``, ``zero_lag``), plus
+        the conditioned records of the best channel for plotting. Also kept in
+        ``self.external_correlation``; None when no data is loaded.
+
+        Raises:
+            ValueError: no time overlap, no usable channel, or a bad ``signal``.
+        """
+        self.external_correlation = None
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+        signal, name = self._external_signal(signal, trace_id)
+        t_ext, ext, fs_ext = correlation.external_series(signal, fs=fs, starttime=starttime)
+
+        columns = np.asarray(self.dfdas.columns)
+        if channel not in set(columns.tolist()):
+            nearest = columns[np.argmin(np.abs(columns.astype(float) - float(channel)))]
+            logger.warning(f"Channel {channel} is not loaded: using the nearest, {nearest}.")
+            channel = nearest
+        i = int(np.flatnonzero(columns == channel)[0])
+        n = max(0, int(n_neighbours))
+        channels = columns[max(0, i - n):i + n + 1]
+
+        data = self.dfdas[channels].to_numpy(dtype=np.float64)
+        finite = np.isfinite(data).all(axis=0)
+        if not finite.any():
+            raise ValueError("all the selected channels have NaN or inf samples")
+        if not finite.all():
+            logger.warning(f"{np.sum(~finite)} channels with NaN or inf samples left out "
+                           f"(e.g. {channels[~finite][0]}).")
+        dt = float(self.dfdas.meta["dt"])
+        if isinstance(self.dfdas.index, pd.DatetimeIndex):
+            t_das = correlation.index_seconds(self.dfdas.index)
+        else:
+            t_das = correlation.to_seconds(self.dfdas.meta["time"]) + np.arange(len(self.dfdas)) * dt
+        times, das, ext_c, fs_c = correlation.align(t_das, data[:, finite], 1.0 / dt,
+                                                   t_ext, ext, fs_ext)
+        das = correlation.condition(das, fs_c, freqmin, freqmax)
+        ext_c = correlation.condition(ext_c, fs_c, freqmin, freqmax)
+        lags, cc = correlation.xcorr(das, ext_c, fs_c, max_lag_s)
+
+        peak = np.nanargmax(np.abs(cc) if absolute else cc, axis=0) if cc.size else []
+        good = channels[finite]
+        zero = int(np.flatnonzero(lags == 0)[0])
+        try:
+            dx = float(self.dfdas.meta.get("dx"))
+        except (TypeError, ValueError):
+            dx = np.nan
+        table = pd.DataFrame(index=pd.Index(channels, name="channel"),
+                             columns=["distance_m", "correlation", "lag_s", "zero_lag"], dtype=float)
+        table["distance_m"] = channels.astype(float) * dx if np.issubdtype(channels.dtype, np.number) else np.nan
+        cols = np.arange(good.size)
+        table.loc[good, "correlation"] = cc[peak, cols]
+        table.loc[good, "lag_s"] = lags[peak]
+        table.loc[good, "zero_lag"] = cc[zero, cols]
+        score = table["correlation"].abs() if absolute else table["correlation"]
+        if score.isna().all():
+            raise ValueError("no channel has a defined correlation (records without energy?)")
+        best = score.idxmax()
+        k = int(np.flatnonzero(good == best)[0])
+
+        band = ""
+        if freqmin or freqmax:
+            band = f"{freqmin or 0:g}-{freqmax:g} Hz" if freqmax else f"above {freqmin:g} Hz"
+        event = event or self.event or "dfdas"
+        suffix = self.filename_suffix if suffix is None else suffix
+        from . import __version__
+        meta = {
+            "event": event, "external": name, "channel": channel, "n_neighbours": n,
+            "channels": f"{channels.size} ({channels[0]}-{channels[-1]})",
+            "band": band, "max_lag_s": max_lag_s, "absolute": absolute, "fs_hz": f"{fs_c:g}",
+            "start": correlation._iso(times[0]), "end": correlation._iso(times[-1]),
+            "best_channel": best, "best_correlation": f"{table.loc[best, 'correlation']:.4f}",
+            "best_lag_s": f"{table.loc[best, 'lag_s']:g}", "das_processor": __version__,
+        }
+        table.attrs.update(meta)
+        result = correlation.ExternalCorrelation(
+            best_channel=best, correlation=float(table.loc[best, "correlation"]),
+            lag_s=float(table.loc[best, "lag_s"]), table=table, times=times,
+            external=ext_c, das=das[:, k], lags=lags, xcorr=cc[:, k], meta=meta)
+        if write:
+            folder = output_dir or self.path_params.get("correlation_path") or "./CORRELATION/"
+            safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(name))
+            path = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_xcorr_{safe}_ch{channel}.csv")
+            correlation.write_table(path, table, kind="external correlation")
+            result.meta["file"] = path
+        self.external_correlation = result
+        logger.info(f"Best correlation with {name}: channel {best}, r = {result.correlation:.3f} "
+                    f"at lag {result.lag_s:+.3f} s ({channels.size} channels tried, "
+                    f"{times[-1] - times[0]:.1f} s of overlap)")
+        return result
+
+    @staticmethod
+    def _external_signal(signal, trace_id=None):
+        """(signal, name) with files read and one trace taken from a Stream."""
+        if isinstance(signal, (str, os.PathLike)):
+            from obspy import read as obspy_read
+            path = os.fspath(signal)
+            signal = obspy_read(path)
+            if len(signal) == 0:
+                raise ValueError(f"{path}: no traces")
+        if isinstance(signal, Stream):
+            stream = signal.select(id=trace_id) if trace_id else signal
+            if len(stream) == 0:
+                raise ValueError(f"no trace {trace_id!r} in the external stream")
+            if len(stream) > 1:
+                logger.warning(f"{len(stream)} traces in the external stream: using {stream[0].id}"
+                               " (give trace_id, or merge gaps first).")
+            signal = stream[0]
+        if hasattr(signal, "stats") and hasattr(signal, "data"):
+            return signal, signal.id
+        name = getattr(signal, "name", None) if isinstance(signal, pd.Series) else None
+        return signal, str(name) if name else "external"
 
     def _channel_range_sets(self, channel_range):
         """(min, max, step, loaded channels) for each triplet of a channel range."""

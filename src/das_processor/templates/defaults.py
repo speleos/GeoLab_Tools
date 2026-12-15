@@ -13,6 +13,7 @@ path_params={
     "SGY_path": './SGY/',
     "nsd_path": './NSD/',
     "coherence_path": './COHERENCE/',
+    "correlation_path": './CORRELATION/',
     
     "experiment_path": './DAS-DATA/',
 

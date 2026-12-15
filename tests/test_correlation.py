@@ -1,0 +1,158 @@
+"""Correlation with an external signal: time alignment, lags, polarity, inputs, files, plot."""
+import glob
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import scipy.signal as sps  # noqa: E402
+
+from _support import LogCapture, package  # noqa: E402
+from fakes import das_frame  # noqa: E402
+
+pkg = package()
+dp = pkg.das_processor
+corr = pkg.correlation
+
+T0 = pd.Timestamp("2026-01-01").timestamp()          # das_frame starts here (naive = UTC)
+
+
+def band_noise(n, fs, seed, lo=1.0, hi=10.0):
+    sos = sps.butter(4, [lo, hi], btype="band", fs=fs, output="sos")
+    return sps.sosfiltfilt(sos, np.random.default_rng(seed).normal(size=n))
+
+
+class Fixture:
+    """External record at 400 Hz from T0 - 5 s; DAS at 100 Hz from T0 for 60 s.
+    Channel 105 = external delayed 0.3 s; 103 = -0.8 x external delayed 0.1 s."""
+    fs_ext, fs_das = 400.0, 100.0
+
+    def __init__(self):
+        self.t_ext = T0 - 5 + np.arange(int(80 * self.fs_ext)) / self.fs_ext
+        self.ext = band_noise(self.t_ext.size, self.fs_ext, 1)
+        self.frame = das_frame(n_ch=12, n_s=6000, dt_s=0.01, dx=10.0, first_channel=100, amplitude=0.05)
+        t_das = T0 + np.arange(6000) / self.fs_das
+        self.frame[105] = self.frame[105].to_numpy() + np.interp(t_das - 0.3, self.t_ext, self.ext)
+        self.frame[103] = self.frame[103].to_numpy() - 0.8 * np.interp(t_das - 0.1, self.t_ext, self.ext)
+
+    def trace(self):
+        return SimpleNamespace(data=self.ext.copy(), id="XX.HYD..HDH",
+                               stats=SimpleNamespace(sampling_rate=self.fs_ext, starttime=T0 - 5))
+
+
+class Helpers(unittest.TestCase):
+    def test_times(self):
+        self.assertEqual(corr.to_seconds(12.5), 12.5)
+        self.assertEqual(corr.to_seconds("2026-01-01T00:00:01"), T0 + 1)
+        self.assertEqual(corr.to_seconds(SimpleNamespace(timestamp=T0)), T0)
+        idx = pd.date_range("2026-01-01", periods=3, freq="10ms", tz="UTC")
+        np.testing.assert_allclose(corr.index_seconds(idx), T0 + np.array([0, 0.01, 0.02]))
+
+    def test_inputs(self):
+        s = pd.Series([1.0, 2, 3], index=pd.date_range("2026-01-01", periods=3, freq="500ms"))
+        t, x, fs = corr.external_series(s)
+        self.assertEqual((t[0], fs, list(x)), (T0, 2.0, [1, 2, 3]))
+        t, x, fs = corr.external_series(np.zeros(4), fs=10, starttime="2026-01-01")
+        self.assertAlmostEqual(t[-1], T0 + 0.3)
+        with self.assertRaisesRegex(ValueError, "fs and starttime"):
+            corr.external_series(np.zeros(4))
+        with self.assertRaisesRegex(ValueError, "not regularly sampled"):
+            corr.external_series(pd.Series([1.0, 2, 3], index=pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-04"])))
+
+    def test_xcorr_lag_sign(self):
+        x = band_noise(4000, 100.0, 3)
+        lags, cc = corr.xcorr(np.roll(x, 25)[:, None], x, 100.0, 1.0)     # DAS 0.25 s later
+        self.assertAlmostEqual(lags[np.argmax(cc[:, 0])], 0.25)
+        self.assertGreater(cc.max(), 0.95)
+
+
+class CorrelateExternal(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(plt.close, "all")
+        self.fx = Fixture()
+
+    def processor(self):
+        p = dp.DASProcessor.__new__(dp.DASProcessor)
+        p.__dict__.update(exec_params={}, event_info={}, event="EV 1", filename_suffix="",
+                          external_correlation=None, dfdas=self.fx.frame,
+                          path_params={"correlation_path": os.path.join(self.tmp.name, "CORR"),
+                                       "figures_path": os.path.join(self.tmp.name, "FIG")})
+        return p
+
+    def test_best_channel_lag_and_resampling(self):
+        p = self.processor()
+        r = p.correlate_external(self.fx.trace(), channel=104, n_neighbours=3, max_lag_s=1)
+        self.assertIs(r, p.external_correlation)
+        self.assertEqual(r.best_channel, 105)
+        self.assertGreater(r.correlation, 0.9)
+        self.assertAlmostEqual(r.lag_s, 0.3, places=2)
+        self.assertEqual(list(r.table.index), list(range(101, 108)))
+        self.assertLess(r.table.loc[103, "correlation"], -0.8)            # inverted polarity
+        self.assertAlmostEqual(r.table.loc[103, "lag_s"], 0.1, places=2)
+        self.assertLess(abs(r.table.loc[101, "correlation"]), 0.2)
+        self.assertEqual(r.table.loc[105, "distance_m"], 1050.0)
+        self.assertEqual(r.meta["fs_hz"], "100")                         # the lower rate
+        self.assertTrue(r.meta["start"].startswith("2026-01-01T00:00:00"))
+        self.assertAlmostEqual(r.times[1] - r.times[0], 0.01, places=6)
+
+    def test_signed_ranking_band_and_short_lag_window(self):
+        p = self.processor()
+        r = p.correlate_external(self.fx.trace(), channel=103, n_neighbours=0, absolute=False,
+                                 max_lag_s=1, write=False)
+        self.assertEqual(r.best_channel, 103)
+        self.assertGreater(r.correlation, 0)                             # largest positive value
+        r = p.correlate_external(self.fx.trace(), channel=105, max_lag_s=0.1, freqmin=2, freqmax=8,
+                                 write=False)
+        self.assertLessEqual(abs(r.lag_s), 0.1)                          # true lag 0.3 s is outside
+        self.assertEqual(r.meta["band"], "2-8 Hz")
+        self.assertNotIn("file", r.meta)
+
+    def test_series_and_array_inputs_agree(self):
+        p = self.processor()
+        idx = pd.to_datetime(self.fx.t_ext, unit="s")
+        a = p.correlate_external(pd.Series(self.fx.ext, index=idx, name="tide"), channel=105, write=False)
+        b = p.correlate_external(self.fx.ext, channel=105, fs=400, starttime=T0 - 5, write=False)
+        self.assertAlmostEqual(a.correlation, b.correlation, places=6)
+        self.assertEqual(a.meta["external"], "tide")
+        self.assertEqual(b.meta["external"], "external")
+
+    def test_file_nearest_channel_and_errors(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            r = p.correlate_external(self.fx.trace(), channel=105.4, n_neighbours=1)
+        self.assertTrue(logs.has("Channel 105.4 is not loaded: using the nearest, 105", "WARNING"))
+        self.assertEqual(r.meta["file"], os.path.join(self.tmp.name, "CORR", "EV_1_xcorr_XX.HYD..HDH_ch105.csv"))
+        back = corr.read_table(r.meta["file"])
+        self.assertEqual(list(back.index), [104, 105, 106])
+        self.assertEqual(back.attrs["best_channel"], "105")
+        late = self.fx.trace()
+        late.stats.starttime = T0 + 3600
+        with self.assertRaisesRegex(ValueError, "do not overlap"):
+            p.correlate_external(late, channel=105)
+        p.dfdas = None
+        with LogCapture():
+            self.assertIsNone(p.correlate_external(self.fx.trace(), channel=105))
+
+    def test_plot(self):
+        p = self.processor()
+        p.correlate_external(self.fx.trace(), channel=104, n_neighbours=3)
+        fig = p.plot_external_correlation(show=False)
+        self.assertEqual(len(fig.axes), 3)
+        self.assertIn("best channel 105", fig._suptitle.get_text())
+        self.assertEqual(fig.axes[0].get_xlabel(), "Cable distance (m)")
+        self.assertEqual(sorted(os.path.basename(f) for f in glob.glob(os.path.join(self.tmp.name, "FIG", "*"))),
+                         ["EV_1_xcorr_104.pdf", "EV_1_xcorr_104.png"])
+        p.external_correlation = None
+        with LogCapture():
+            self.assertIsNone(p.plot_external_correlation(show=False))
+
+
+if __name__ == "__main__":
+    unittest.main()
