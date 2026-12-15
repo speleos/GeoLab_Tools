@@ -204,6 +204,7 @@ Commonly used operations:
 | Operation | Main arguments | What it does |
 |---|---|---|
 | `decimate_dfdas` | `factors` (list, e.g. `[2]` or `[5, 2]`) | Anti-aliased decimation of `dfdas`. Without `factors`, uses `freq_params["decimation_factor"]` |
+| `normalize_traces` | `normalization_strategy` (`"rms"`, default, or `"std"`) | Divides every channel by its own RMS or standard deviation (NaNs ignored); all-zero or all-NaN channels are left unchanged. The data become dimensionless, so export float, not int32, MiniSEED afterwards |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
 | `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
@@ -686,6 +687,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.2** (December 2026)
+
+- `normalize_traces`: per-channel normalisation by RMS or standard deviation (`normalization_strategy`).
 
 **0.4.1** (December 2026)
 

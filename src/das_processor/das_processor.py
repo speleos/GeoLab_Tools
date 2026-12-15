@@ -12,6 +12,7 @@ import inspect
 import logging
 import os
 import time
+import warnings
 from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -1663,6 +1664,56 @@ class DASProcessor(PlottingMixin):
 
         self.mseed_reduced_velocity = st  # Store the reduced velocity stream in the class for later use
         return st
+
+    NORMALIZATION_STRATEGIES = ("rms", "std")
+
+    def normalize_traces(self, normalization_strategy="rms"):
+        """Divide every channel of ``self.dfdas`` by its own amplitude, so all traces
+        have a comparable scale.
+
+        Args:
+            normalization_strategy: ``"rms"`` divides each trace by its root mean
+                square, ``"std"`` by its standard deviation (``ddof=1``, as pandas).
+                NaN samples are ignored when computing the scale.
+
+        A trace whose scale is 0 or not finite (all zeros, all NaN) is left unchanged,
+        with a warning. The data become dimensionless: export to int32 MiniSEED after
+        this step would lose them, so use float output. The strategy is recorded in
+        ``self.dfdas.meta["normalization"]``.
+
+        Returns True, or False when no data is loaded.
+
+        Raises:
+            ValueError: unknown ``normalization_strategy``.
+        """
+        if normalization_strategy not in self.NORMALIZATION_STRATEGIES:
+            raise ValueError(f"normalization_strategy must be one of {self.NORMALIZATION_STRATEGIES}, "
+                             f"not {normalization_strategy!r}")
+        if self.dfdas is None:
+            logger.warning("No data loaded.")
+            return False
+
+        data = self.dfdas.to_numpy(dtype=np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN traces
+            if normalization_strategy == "rms":
+                scale = np.sqrt(np.nanmean(data ** 2, axis=0))
+            else:
+                scale = np.nanstd(data, axis=0, ddof=1)
+        bad = ~np.isfinite(scale) | (scale == 0)
+        if bad.any():
+            channels = np.asarray(self.dfdas.columns)[bad]
+            logger.warning(f"{bad.sum()} of {bad.size} traces have no {normalization_strategy} "
+                           f"amplitude (e.g. channel {channels[0]}): left unchanged.")
+            scale[bad] = 1.0
+
+        dtype = self.dfdas.dtypes.iloc[0] if np.issubdtype(self.dfdas.dtypes.iloc[0], np.floating) else np.float64
+        meta = self.dfdas.meta.copy()
+        meta["normalization"] = normalization_strategy
+        self.dfdas = DASDataFrame((data / scale).astype(dtype, copy=False), index=self.dfdas.index,
+                                  columns=self.dfdas.columns, meta=meta)
+        logger.info(f"Normalized {data.shape[1]} traces by their {normalization_strategy}.")
+        return True
 
     def decimate_dfdas(self, factors=None):
         """
