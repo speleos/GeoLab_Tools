@@ -31,6 +31,9 @@ sources={
 		{"operation":'calculate_coherence_spectrum', "params":{"channel_a": 1000, "channel_b": 1100,  # nearest loaded ones
 		                                                       "segment_s": 5}},  # at least 2 segments in the window
 		{"operation":'plot_coherence_spectrum', "params":{}},  # the spectrum just calculated
+		{"operation":'calculate_coherence_matrix', "params":{"freqmin": 2, "freqmax": 10,  # every pair of loaded channels,
+		                                                     "segment_s": 5, "channel_step": 2}},  # every 2nd one
+		{"operation":'plot_coherence_matrix', "params":{}},  # the matrix just calculated, against distance (km)
 		]
 	},
 

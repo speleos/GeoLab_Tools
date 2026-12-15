@@ -928,6 +928,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.18** (December 2026)
+
+- The `sources.py` template's `EQ_20260413` event also calculates and plots the coherence matrix of the loaded channels in 2-10 Hz (`calculate_coherence_matrix`, `plot_coherence_matrix`).
+
 **0.4.17** (December 2026)
 
 - The `sources.py` template's `EQ_20260413` event also calculates and plots the coherence spectrum between two channels (`calculate_coherence_spectrum`, `plot_coherence_spectrum`).
