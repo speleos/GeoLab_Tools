@@ -34,6 +34,9 @@ sources={
 		{"operation":'calculate_coherence_matrix', "params":{"freqmin": 2, "freqmax": 10,  # every pair of loaded channels,
 		                                                     "segment_s": 5, "channel_step": 2}},  # every 2nd one
 		{"operation":'plot_coherence_matrix', "params":{}},  # the matrix just calculated, against distance (km)
+		{"operation":'calculate_autocorrelation', "params":{"max_lag_s": 5,  # lags 0-5 s, each loaded channel,
+		                                                    "freqmin": 2, "freqmax": 10}},  # band-passed first
+		{"operation":'plot_autocorrelation', "params":{}},  # the autocorrelations just calculated
 		]
 	},
 

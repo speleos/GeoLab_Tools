@@ -928,6 +928,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.19** (December 2026)
+
+- The `sources.py` template's `EQ_20260413` event also calculates and plots the autocorrelation of each loaded channel, lags up to 5 s in 2-10 Hz (`calculate_autocorrelation`, `plot_autocorrelation`).
+
 **0.4.18** (December 2026)
 
 - The `sources.py` template's `EQ_20260413` event also calculates and plots the coherence matrix of the loaded channels in 2-10 Hz (`calculate_coherence_matrix`, `plot_coherence_matrix`).
