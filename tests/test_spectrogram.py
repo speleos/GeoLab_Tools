@@ -66,7 +66,7 @@ class Plot(unittest.TestCase):
         frame.meta["unit"] = "rad/(s m)"
         p = dp.DASProcessor.__new__(dp.DASProcessor)
         p.__dict__.update(exec_params={}, event_info={}, event="EV 1", filename_suffix="",
-                          channel_spectrogram=None, dfdas=frame,
+                          channel_spectrogram=None, channels_spectrogram=None, dfdas=frame,
                           path_params={"figures_path": os.path.join(self.tmp.name, "FIG")})
         return p
 
@@ -180,6 +180,60 @@ class StreamInput(unittest.TestCase):
         with LogCapture() as logs:
             self.assertIsNone(p.plot_channel_spectrogram(stream="mseed", show=False))
         self.assertTrue(logs.has("No MiniSEED stream", "WARNING"))
+
+
+class Several(unittest.TestCase):
+    """plot_spectrograms and plot_channels_spectrogram: several channels in one figure."""
+    setUp, processor = Plot.setUp, Plot.processor
+
+    def test_module_function_panels_scale_and_axes(self):
+        fs = 50.0
+        t = np.arange(3000) / fs
+        records = [np.sin(2 * np.pi * f * t) for f in (3.0, 8.0, 17.0)]
+        fig, results = spg.plot_spectrograms(records, fs, labels=["a", "b", "c"], segment_s=2, show=False)
+        self.assertEqual(len(results), 3)
+        for (freqs, _, psd), f in zip(results, (3.0, 8.0, 17.0)):
+            self.assertEqual(freqs[np.argmax(np.mean(psd, axis=1))], f)
+        meshes = [ax.collections[0] for ax in fig.axes[:3]]
+        self.assertEqual(len({m.get_clim() for m in meshes}), 1)               # one colour scale
+        self.assertEqual(len(fig.axes), 4)                                     # 3 panels, 1 colour bar
+        self.assertEqual(fig.axes[2].get_xlabel(), "Time (s)")
+        self.assertEqual([ax.texts[0].get_text() for ax in fig.axes[:3]], ["a", "b", "c"])
+        fig, _ = spg.plot_spectrograms([records[0], 10 * records[1]], fs, common_scale=False,
+                                       waveforms=True, starts="2026-04-12 08:30", show=False)
+        self.assertEqual(len(fig.axes), 6)                                     # 2 x (wave, spec) + 2 bars
+        self.assertNotEqual(fig.axes[1].collections[0].get_clim(), fig.axes[3].collections[0].get_clim())
+        self.assertEqual(fig.axes[3].get_xlabel(), "Time (UTC)")
+        with self.assertRaisesRegex(ValueError, "no records"):
+            spg.plot_spectrograms([], fs, show=False)
+        with self.assertRaisesRegex(ValueError, "labels"):
+            spg.plot_spectrograms(records, fs, labels=["a"], show=False)
+
+    def test_channels_of_the_dataframe(self):
+        p = self.processor()
+        p.exec_params["spectrogram_freq_params"] = {"low": {"fmin": 2, "fmax": 15}}
+        fig = p.plot_channels_spectrogram([100, 102], band="low", segment_s=2, show=False)
+        data = p.channels_spectrogram
+        self.assertEqual(data["channels"], [100, 102])
+        self.assertEqual(data["frequencies"][1][np.argmax(np.mean(data["psd"][1], axis=1))], 7.0)
+        self.assertEqual(fig.axes[0].get_title(), "EV 1  2 channels, 2-15 Hz")
+        self.assertEqual(fig.axes[1].texts[0].get_text(), "channel 102, 1.020 km")
+        self.assertEqual(fig.axes[0].get_ylim(), (2.0, 15.0))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "FIG", "EV_1_spectrogram_ch100-ch102.png")))
+        p.plot_channels_spectrogram(n_channels=3, show=False)                  # evenly spaced
+        self.assertEqual(p.channels_spectrogram["channels"], [100, 102, 104])
+        p.dfdas = None
+        with LogCapture():
+            self.assertIsNone(p.plot_channels_spectrogram(show=False))
+
+    def test_channels_of_a_stream(self):
+        p = self.processor()
+        p.mseed_stream = StreamInput.stream(self)
+        p.plot_channels_spectrogram([101, 102], stream="mseed", segment_s=2, show=False)
+        self.assertEqual(p.channels_spectrogram["traces"], ["5V.01010..HSF", "5V.01020..HSF"])
+        p.plot_channels_spectrogram(n_channels=2, stream="mseed", waveforms=True, show=False)
+        self.assertEqual(p.channels_spectrogram["channels"], [100, 102])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "FIG", "EV_1_spectrogram_mseed_ch100-ch102.png")))
 
 
 if __name__ == "__main__":

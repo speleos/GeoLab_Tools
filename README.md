@@ -353,6 +353,21 @@ DAS.plot_channel_spectrogram(5000, segment_s=20, fmin=0.05, fmax=5, log_frequenc
 {"operation": "plot_channel_spectrogram", "params": {"channel": 5000, "segment_s": 4}},
 ```
 
+#### Spectrograms of several channels
+
+`plot_channels_spectrogram(channels, ...)` puts the spectrograms of several channels in one figure, one panel per channel, sharing the time and frequency axes, so a signal can be followed along the cable. By default all panels share one colour scale (and one colour bar), so levels can be compared between channels; `common_scale=False` gives each panel its own. `waveforms=True` adds each channel's waveform in a small panel above its spectrogram. Without `channels`, `n_channels` (4) channels are taken, evenly spaced over the loaded ones.
+
+All the other options are those of `plot_channel_spectrogram`: `segment_s`, `overlap`, `window`, `fmin`/`fmax`, `log_frequency`, `freqmin`/`freqmax`, `band`, `vmin`/`vmax`, and `stream` to read the MiniSEED stream instead of `self.dfdas`. The figure goes to `<figures_path>/<event><suffix>_spectrogram_ch<first>-ch<last>.png` and `.pdf` (with `_mseed` for a stream), and the spectrograms to `self.channels_spectrogram` (`channels`, `frequencies`, `times`, `psd`, each a list with one item per channel). `das_processor.plot_spectrograms(records, fs, labels=...)` does the same for any list of records.
+
+```python
+DAS.plot_channels_spectrogram([4000, 5000, 6000], segment_s=4, fmax=50)
+DAS.plot_channels_spectrogram(n_channels=6, band="whales", waveforms=True, stream="mseed")
+```
+
+```python
+{"operation": "plot_channels_spectrogram", "params": {"channels": [4000, 5000, 6000], "segment_s": 4}},
+```
+
 #### Noise spectral density
 
 `calculate_nsd` computes the noise spectral density (NSD) of every loaded channel: the square root of its power spectral density (Welch's method, `segment_s`-long segments, frequency resolution 1/`segment_s`), in data units/sqrt(Hz).
@@ -884,7 +899,7 @@ src/das_processor/
     su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
     nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
     coherence.py       coherence matrix between channels, coherence spectrum of a pair
-    spectrogram.py     spectrogram of a single channel
+    spectrogram.py     spectrograms of one or several channels
     correlation.py     correlation with an external signal, autocorrelations, their plots
     beamforming.py     f-k beamforming (wrapper around ObsPy array_processing)
     convert.py         converts older sources.py files (das-processor convert-sources)
@@ -912,6 +927,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.14** (December 2026)
+
+- `plot_channels_spectrogram`: spectrograms of several channels in one figure, sharing the time axis and (by default) one colour scale, optionally with their waveforms; from `self.dfdas` or the MiniSEED stream. `plot_spectrograms` does the same for any records.
 
 **0.4.13** (December 2026)
 
