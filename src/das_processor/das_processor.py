@@ -411,6 +411,7 @@ class DASProcessor(PlottingMixin):
         self.coherence_matrix = None  # last calculate_coherence_matrix (DataFrame)
         self.coherence_file = None
         self.coherence_spectrum = None  # last calculate_coherence_spectrum (DataFrame)
+        self.channel_spectrogram = None  # last plot_channel_spectrogram (dict)
         self.external_correlation = None  # last correlate_external (ExternalCorrelation)
         self.autocorrelation = None   # last calculate_autocorrelation (DataFrame)
         self.autocorrelation_file = None

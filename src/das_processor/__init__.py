@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
-    __version__ = "0.4.9"
+    __version__ = "0.4.10"
 
 from .config import init_config, init_whale_templates, load_config
 
@@ -65,6 +65,7 @@ _EXPORTS = {
     ".nsd": ("compute_nsd", "plot_nsd", "read_nsd", "write_nsd"),
     ".correlation": ("ExternalCorrelation", "plot_external_correlation", "autocorrelation", "plot_autocorrelation"),
     ".beamforming": ("BeamMaps", "plot_beamforming", "plot_beamforming_map", "read_beamforming"),
+    ".spectrogram": ("compute_spectrogram",),
     ".coherence": (
         "compute_coherence_matrix", "plot_coherence_matrix", "read_coherence", "write_coherence",
         "compute_coherence_spectrum", "plot_coherence_spectrum",
@@ -122,6 +123,7 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
     from .nsd import compute_nsd, plot_nsd, read_nsd, write_nsd
     from .correlation import ExternalCorrelation, autocorrelation, plot_autocorrelation, plot_external_correlation
     from .beamforming import BeamMaps, plot_beamforming, plot_beamforming_map, read_beamforming
+    from .spectrogram import compute_spectrogram
     from .coherence import (
         compute_coherence_matrix,
         compute_coherence_spectrum,

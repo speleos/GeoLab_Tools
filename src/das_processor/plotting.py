@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import scipy.signal as sps
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Colormap, ListedColormap
@@ -36,6 +37,7 @@ from . import beamforming as _beamforming
 from . import coherence as _coherence
 from . import correlation as _correlation
 from . import nsd as _nsd
+from . import spectrogram as _spectrogram
 
 logger = logging.getLogger(__name__)
 
@@ -729,6 +731,70 @@ class PlottingMixin:
         plt.close()  
 
         return
+
+    def plot_channel_spectrogram(self, channel, segment_s=None, overlap=0.5, window="hann",
+                                 fmin=None, fmax=None, freqmin=None, freqmax=None,
+                                 log_frequency=False, vmin=None, vmax=None, cmap="viridis",
+                                 filename=None, title=None, event=None, suffix="", show=True):
+        """Spectrogram of one DAS channel, under its waveform (see
+        ``das_processor.spectrogram``). Works on ``self.dfdas`` directly, for any
+        loaded channel (``plot_spectrogram`` uses the first trace of the MiniSEED
+        stream).
+
+        Args:
+            channel: DAS channel (the nearest loaded one, with a warning, if not loaded).
+            segment_s: Segment length in seconds (frequency resolution 1/segment_s;
+                default: about 200 segments over the record).
+            overlap, window: Segment overlap (fraction) and window.
+            fmin, fmax: Frequency axis limits in Hz (default: up to Nyquist).
+            freqmin, freqmax: Optional band-pass (zero phase) applied to the record
+                before plotting and computing the spectrogram; the record is then
+                also detrended and tapered.
+            log_frequency: Logarithmic frequency axis.
+            vmin, vmax: Colour limits in dB (default: 2nd and 99.8th percentiles).
+            cmap: Colour map.
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_spectrogram_ch<channel>``); PNG and PDF.
+            title: Default: the event, channel and cable distance.
+            event, suffix: For the default file name and title.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when no data is loaded. The frequencies, times (s)
+        and PSD are kept in ``self.channel_spectrogram``.
+        """
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+        channel = self._loaded_channel(channel)
+        x = self.dfdas[channel].to_numpy(dtype=np.float64)
+        if not np.isfinite(x).all():
+            raise ValueError(f"channel {channel} has NaN or inf samples")
+        meta = self.dfdas.meta
+        fs = 1.0 / float(meta["dt"])
+        if freqmin or freqmax:
+            x = _correlation.condition(x, fs, freqmin, freqmax)
+        unit = "normalized" if meta.get("normalization") else str(meta.get("unit") or "").strip()
+        start = self.dfdas.index[0] if isinstance(self.dfdas.index, pd.DatetimeIndex) else None
+        event = event or self.event or "spectrogram"
+        if title is None:
+            try:
+                where = f" at {float(channel) * float(meta['dx']) / 1000:.3f} km"
+            except (KeyError, TypeError, ValueError):
+                where = ""
+            band = ""
+            if freqmin or freqmax:
+                band = f", {freqmin or 0:g}-{freqmax:g} Hz" if freqmax else f", above {freqmin:g} Hz"
+            title = f"{event}  channel {channel}{where}{band}"
+        if filename is None:
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_spectrogram_ch{channel}")
+        fig, data = _spectrogram.plot_spectrogram(
+            x, fs, start=start, segment_s=segment_s, overlap=overlap, window=window,
+            fmin=fmin, fmax=fmax, log_frequency=log_frequency, vmin=vmin, vmax=vmax,
+            cmap=cmap, unit=unit, title=title, filename=filename, show=show)
+        self.channel_spectrogram = dict(zip(("frequencies", "times", "psd"), data), channel=channel)
+        logger.info(f"Spectrogram of channel {channel} saved to {filename}.png/.pdf")
+        return fig
 
     def plot_hilbert_envelope(self, data, filename=None):
         pp= self.path_params

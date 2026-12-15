@@ -225,7 +225,8 @@ Commonly used operations:
 | `extract_channel_subset` | `offset_range_key` | Keeps the channels of a named entry in `offset_ranges` |
 | `fk_filter` | `vmin`, `vmax`, `sigma`, `taper`, `dtype` | Apparent-velocity (frequency-wavenumber) pass filter on `dfdas`, in place |
 | `plot_seismic_section` / `plot_seismic_2d` / `plot_seismic_zoom` / `plot_seismic_enhanced` | `channel_step`, `start_offset_km`, `end_offset_km`, `max_time_s`, `scale_factor`, ... | Quick record sections of the loaded `dfdas` (use travel-time phases, so they expect an earthquake). `plot_seismic_enhanced` draws three panels titled with the event name: AGC-normalised wiggles, a heatmap and the stacked trace, band-passed 0.5-20 Hz, with P, S and T marks |
-| `plot_spectrogram` | `freq_type` | Spectrogram plots |
+| `plot_spectrogram` | `freq_type` | Spectrogram of the first trace of the MiniSEED stream, with the frequency bands of `exec_params["spectrogram_freq_params"]` |
+| `plot_channel_spectrogram` | `channel`, `segment_s`, `overlap`, `window`, `fmin`, `fmax`, `freqmin`, `freqmax`, `log_frequency`, `vmin`, `vmax`, `cmap` | Spectrogram of any loaded channel under its waveform; see [Spectrogram of a channel](#spectrogram-of-a-channel) |
 | `calculate_hilbert_envelope` | `params` | Envelope calculation and plot |
 | `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
 | `plot_record_sections` | `dataset`, `agc`, `agc_window_s`, `t_phase`, `freqmin`, `freqmax` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces. See [Record section options](#record-section-options) |
@@ -309,6 +310,25 @@ With `segy=True` the file is SEG-Y rev 1, `<SGY_path>/<event><suffix>.sgy`:
 {"operation": "decimate_dfdas", "params": {"factors": [5]}},
 {"operation": "dfdas_to_su", "params": {}},          # SGY/<event>.su
 {"operation": "dfdas_to_su", "params": {"segy": True}},   # SGY/<event>.sgy
+```
+
+#### Spectrogram of a channel
+
+`plot_channel_spectrogram(channel, ...)` draws the waveform of one channel and, below it, its spectrogram: the power spectral density of overlapping segments (`scipy.signal.spectrogram`) in dB relative to 1 (data unit)²/Hz, against UTC time. It works on `dfdas` directly, for any loaded channel (the nearest one, with a warning, if `channel` is not loaded); `plot_spectrogram` instead uses the first trace of the MiniSEED stream.
+
+- **Resolution:** `segment_s` sets the segment length, and so the frequency resolution (1/`segment_s`) against the time resolution. The default gives about 200 segments over the record (a power of two of at least 64 samples). `overlap` (0.5) and `window` (`"hann"`) as usual.
+- **Display:** `fmin`/`fmax` limit the frequency axis (default up to Nyquist), `log_frequency=True` makes it logarithmic, and the colours span the 2nd to 99.8th percentiles of the dB values shown unless `vmin`/`vmax` are given.
+- **Filtering:** `freqmin`/`freqmax` band-pass the record (zero phase, after detrending and tapering) before the waveform and the spectrogram are drawn.
+
+The figure goes to `<figures_path>/<event><suffix>_spectrogram_ch<channel>.png` and `.pdf`; the frequencies, segment times (s) and PSD are kept in `self.channel_spectrogram`. `das_processor.spectrogram` has `compute_spectrogram` and `plot_spectrogram` for any record.
+
+```python
+DAS.plot_channel_spectrogram(5000, segment_s=4, fmax=50)
+DAS.plot_channel_spectrogram(5000, segment_s=20, fmin=0.05, fmax=5, log_frequency=True, freqmin=0.05)
+```
+
+```python
+{"operation": "plot_channel_spectrogram", "params": {"channel": 5000, "segment_s": 4}},
 ```
 
 #### Noise spectral density
@@ -769,6 +789,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | Noise spectral density | `path_params["nsd_path"]/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv` (`calculate_nsd`); plot `path_params["figures_path"]/<event><suffix>_NSD.png/.pdf` (`plot_nsd`) |
 | Coherence matrix | `path_params["coherence_path"]/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`calculate_coherence_matrix`); plot `path_params["figures_path"]/<event><suffix>_coherence.png/.pdf` |
 | Coherence spectrum | `path_params["coherence_path"]/<event><suffix>_coherence_ch<a>-ch<b>.csv` (`calculate_coherence_spectrum`); plot `path_params["figures_path"]/<event><suffix>_coherence_spectrum.png/.pdf` |
+| Channel spectrogram | `path_params["figures_path"]/<event><suffix>_spectrogram_ch<channel>.png/.pdf` (`plot_channel_spectrogram`) |
 | External correlation | `path_params["correlation_path"]/<event><suffix>_xcorr_<trace>_ch<channel>.csv` (`correlate_external`); plot `path_params["figures_path"]/<event><suffix>_xcorr_<channel>.png/.pdf` |
 | Autocorrelation | `path_params["correlation_path"]/<event><suffix>_autocorr_<channel_range>.csv` (`calculate_autocorrelation`); plot `path_params["figures_path"]/<event><suffix>_autocorr.png/.pdf` |
 | Beamforming | `path_params["beamforming_path"]/<event><suffix>_beam_<method>_<fmin>-<fmax>Hz.csv` (`beamform`), power maps `.npz` beside it; plots `path_params["figures_path"]/<event><suffix>_beam.png/.pdf` and `_beam_map.png/.pdf` |
@@ -839,6 +860,7 @@ src/das_processor/
     su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
     nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
     coherence.py       coherence matrix between channels, coherence spectrum of a pair
+    spectrogram.py     spectrogram of a single channel
     correlation.py     correlation with an external signal, autocorrelations, their plots
     beamforming.py     f-k beamforming (wrapper around ObsPy array_processing)
     convert.py         converts older sources.py files (das-processor convert-sources)
@@ -866,6 +888,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.10** (December 2026)
+
+- `plot_channel_spectrogram`: spectrogram of any loaded channel under its waveform, with a chosen segment length, frequency range (linear or logarithmic) and optional band-pass.
 
 **0.4.9** (December 2026)
 
