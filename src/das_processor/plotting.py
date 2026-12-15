@@ -428,6 +428,37 @@ class PlottingMixin:
         logger.info(f"External correlation plot saved to {filename}.png/.pdf")
         return fig
 
+    def plot_autocorrelation(self, acf=None, filename=None, title=None, distance=True,
+                             cmap="RdBu_r", event=None, suffix="", show=True):
+        """Plot autocorrelations (from ``calculate_autocorrelation``): lag against
+        channel, with the mean over the channels above.
+
+        Args:
+            acf: The DataFrame ``calculate_autocorrelation`` returns, or the path of its
+                file (default: the last calculation).
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_autocorr``); PNG and PDF are written.
+            title: Default: the event and the band.
+            distance: Cable distance (km) instead of channel numbers.
+            cmap: Colour map, from -1 to 1.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there is nothing to plot.
+        """
+        acf = self.autocorrelation if acf is None else acf
+        if acf is None:
+            logger.warning("No autocorrelation to plot: run calculate_autocorrelation().")
+            return None
+        if filename is None:
+            event = event or self.event or "autocorr"
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_autocorr")
+        fig = _correlation.plot_autocorrelation(acf, filename=filename, title=title,
+                                                distance=distance, cmap=cmap, show=show)
+        logger.info(f"Autocorrelation plot saved to {filename}.png/.pdf")
+        return fig
+
     def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r'):
         """
         Plots all cross-correlation results as a 2D heatmap/waterfall plot.

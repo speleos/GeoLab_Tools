@@ -211,6 +211,8 @@ Commonly used operations:
 | `plot_coherence_matrix` | `matrix`, `filename`, `title`, `distance` (True), `cmap` | Plots a coherence matrix (default: the last one) against cable distance |
 | `correlate_external` | `signal`, `channel`, `n_neighbours` (0), `max_lag_s` (1), `freqmin`, `freqmax`, `absolute` (True), `trace_id`, `write` (True) | Correlates channels around `channel` with an external record and returns the best channel; see [Correlation with an external signal](#correlation-with-an-external-signal) |
 | `plot_external_correlation` | `result`, `filename`, `title`, `distance` | Plots the last (or a given) `correlate_external` result |
+| `calculate_autocorrelation` | `max_lag_s`, `channel_range`, `channel_step` (1), `freqmin`, `freqmax`, `segment_s`, `write` (True) | Autocorrelation of each channel up to `max_lag_s`; see [Autocorrelation](#autocorrelation) |
+| `plot_autocorrelation` | `acf`, `filename`, `title`, `distance`, `cmap` | Plots autocorrelations against lag and cable distance |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
 | `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
@@ -381,6 +383,24 @@ DAS.plot_external_correlation()
 ```python
 {"operation": "correlate_external", "params": {"signal": "HYD/XX.HYD..HDH.mseed", "channel": 5000, "n_neighbours": 50}},
 {"operation": "plot_external_correlation", "params": {}},
+```
+
+#### Autocorrelation
+
+`calculate_autocorrelation(max_lag_s, ...)` computes the autocorrelation of each channel for lags from 0 to `max_lag_s` seconds, normalised to 1 at lag 0. The records are detrended, tapered and, with `freqmin`/`freqmax`, band-passed first. With `segment_s` the autocorrelations of consecutive segments of that length are averaged, which is steadier for noise; otherwise the whole record is used. `max_lag_s` is cut to the record (or segment) length, with a warning.
+
+The channels are all the loaded ones, or those of a `channel_ranges` entry (`channel_range`), thinned with `channel_step`; channels with NaN samples are left out. The result is a DataFrame indexed by `lag_s` with one column per channel, kept in `self.autocorrelation`, and written to `<correlation_path>/<event><suffix>_autocorr_<channel_range>.csv` (`write=False` skips it). `das_processor.correlation.read_table` reads it back.
+
+`plot_autocorrelation` draws lag against cable distance (`distance=False` for channel numbers) from -1 to 1, with the mean over the channels above. It takes the DataFrame or its file, by default the last calculation, and writes `<figures_path>/<event><suffix>_autocorr.png` and `.pdf`. Repeating features, such as reverberations in a water layer, show as bands at constant or slowly changing lag.
+
+```python
+acf = DAS.calculate_autocorrelation(5.0, channel_range="coastal", freqmin=1, freqmax=20, segment_s=60)
+DAS.plot_autocorrelation(acf)
+```
+
+```python
+{"operation": "calculate_autocorrelation", "params": {"max_lag_s": 5, "segment_s": 60}},
+{"operation": "plot_autocorrelation", "params": {}},
 ```
 
 ## Running events
@@ -599,6 +619,7 @@ These do not need a processor or an event, and can be imported from `das_process
 | `plot_nsd(files, ...)`, `read_nsd(path)`, `compute_nsd(data, fs, ...)`, `write_nsd(...)` | Noise spectral density files and plots (see [Noise spectral density](#noise-spectral-density)) |
 | `compute_coherence_matrix(data, fs, ...)`, `plot_coherence_matrix(matrix, ...)`, `read_coherence(path)`, `write_coherence(...)` | Coherence matrices on any array, their files and plots (see [Coherence matrix](#coherence-matrix)) |
 | `plot_external_correlation(result, ...)`, `ExternalCorrelation` | Plot and result type of `correlate_external`; `das_processor.correlation` also has `align`, `xcorr` and `read_table` |
+| `autocorrelation(data, fs, max_lag_s, ...)`, `plot_autocorrelation(acf, ...)` | Autocorrelations of any array and their plot (see [Autocorrelation](#autocorrelation)) |
 
 ## Whale call detection
 
@@ -688,6 +709,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | Noise spectral density | `path_params["nsd_path"]/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv` (`calculate_nsd`); plot `path_params["figures_path"]/<event><suffix>_NSD.png/.pdf` (`plot_nsd`) |
 | Coherence matrix | `path_params["coherence_path"]/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`calculate_coherence_matrix`); plot `path_params["figures_path"]/<event><suffix>_coherence.png/.pdf` |
 | External correlation | `path_params["correlation_path"]/<event><suffix>_xcorr_<trace>_ch<channel>.csv` (`correlate_external`); plot `path_params["figures_path"]/<event><suffix>_xcorr_<channel>.png/.pdf` |
+| Autocorrelation | `path_params["correlation_path"]/<event><suffix>_autocorr_<channel_range>.csv` (`calculate_autocorrelation`); plot `path_params["figures_path"]/<event><suffix>_autocorr.png/.pdf` |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
@@ -755,7 +777,7 @@ src/das_processor/
     su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
     nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
     coherence.py       coherence matrix between channels (compute, write, read, plot)
-    correlation.py     correlation with an external signal (align, xcorr, plot)
+    correlation.py     correlation with an external signal, autocorrelations, their plots
     convert.py         converts older sources.py files (das-processor convert-sources)
     stationxml.py      StationXML creation
     filters.py         decimation and anti-alias filters
@@ -781,6 +803,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.6** (December 2026)
+
+- `calculate_autocorrelation` and `plot_autocorrelation`: autocorrelation of each channel up to a maximum lag, optionally band-passed and averaged over segments.
 
 **0.4.5** (December 2026)
 

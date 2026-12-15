@@ -1,4 +1,5 @@
-"""Correlation with an external signal: time alignment, lags, polarity, inputs, files, plot."""
+"""Correlation with an external signal (time alignment, lags, polarity, inputs, files,
+plot) and autocorrelations."""
 import glob
 import os
 import tempfile
@@ -152,6 +153,82 @@ class CorrelateExternal(unittest.TestCase):
         p.external_correlation = None
         with LogCapture():
             self.assertIsNone(p.plot_external_correlation(show=False))
+
+
+class Autocorrelation(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(plt.close, "all")
+
+    def test_known_shapes(self):
+        fs = 100.0
+        t = np.arange(6000) / fs
+        tone = np.sin(2 * np.pi * 2 * t)                          # period 0.5 s
+        noise = np.random.default_rng(4).normal(size=6000)
+        echo = noise + 0.5 * np.roll(noise, 100)                  # echo after 1 s
+        lags, acf = corr.autocorrelation(np.column_stack([tone, noise, echo, np.zeros(6000)]), fs, 1.5)
+        self.assertEqual((lags[0], lags[-1], acf.shape), (0.0, 1.5, (151, 4)))
+        np.testing.assert_allclose(acf[0, :3], 1.0)
+        self.assertGreater(acf[50, 0], 0.98)                       # one period
+        self.assertLess(acf[25, 0], -0.98)                         # half a period
+        self.assertLess(np.abs(acf[5:, 1]).max(), 0.1)             # white noise
+        self.assertAlmostEqual(acf[100, 2], 0.4, delta=0.05)       # 0.5 / (1 + 0.5^2)
+        self.assertTrue(np.isnan(acf[:, 3]).all())                 # no energy
+
+    def test_segments_and_limits(self):
+        x = np.random.default_rng(5).normal(size=(1000, 2))
+        lags, acf = corr.autocorrelation(x, 100.0, 5.0, segment_s=2.0)
+        self.assertEqual(lags[-1], 1.99)                           # cut to the segment
+        np.testing.assert_allclose(acf[0], 1.0)
+        with self.assertRaisesRegex(ValueError, "shorter than one sample"):
+            corr.autocorrelation(x, 100.0, 0.001)
+
+    def processor(self):
+        frame = das_frame(n_ch=10, n_s=3000, dt_s=0.01, dx=10.0, first_channel=100)
+        t = np.arange(3000) / 100.0
+        frame[103] = np.sin(2 * np.pi * 4 * t).astype("f4")
+        p = dp.DASProcessor.__new__(dp.DASProcessor)
+        p.__dict__.update(exec_params={}, event_info={}, event="EV 1", filename_suffix="",
+                          roi_step=1, autocorrelation=None, autocorrelation_file=None, dfdas=frame,
+                          channel_ranges={"r": {"channel_min": [102], "channel_max": [105], "channel_step": [1]}},
+                          path_params={"correlation_path": os.path.join(self.tmp.name, "CORR"),
+                                       "figures_path": os.path.join(self.tmp.name, "FIG")})
+        return p
+
+    def test_processor_table_file_and_plot(self):
+        p = self.processor()
+        acf = p.calculate_autocorrelation(1.0, freqmin=1, freqmax=10)
+        self.assertIs(acf, p.autocorrelation)
+        self.assertEqual(acf.shape, (101, 10))
+        self.assertEqual((acf.index[0], acf.index[-1]), (0.0, 1.0))
+        self.assertGreater(acf.loc[0.25, 103], 0.95)               # period of 4 Hz
+        self.assertEqual(acf.attrs["band"], "1-10 Hz")
+        self.assertEqual(p.autocorrelation_file, os.path.join(self.tmp.name, "CORR", "EV_1_autocorr_all_channels.csv"))
+        back = corr.read_table(p.autocorrelation_file)
+        np.testing.assert_allclose(back.to_numpy(), acf.to_numpy(), rtol=1e-5, atol=1e-6)
+        self.assertEqual(list(back.columns), list(range(100, 110)))
+        fig = p.plot_autocorrelation(show=False)
+        self.assertEqual(len(fig.axes), 3)                         # mean, image, colour bar
+        self.assertEqual(fig.axes[1].images[0].get_array().shape, (101, 10))
+        self.assertEqual((fig.axes[1].get_xlabel(), fig.axes[0].get_title()), ("Cable distance (km)", "EV 1  1-10 Hz"))
+        self.assertEqual(sorted(os.path.basename(f) for f in glob.glob(os.path.join(self.tmp.name, "FIG", "*"))),
+                         ["EV_1_autocorr.pdf", "EV_1_autocorr.png"])
+        fig = corr.plot_autocorrelation(p.autocorrelation_file, distance=False, show=False)
+        self.assertEqual(fig.axes[1].get_xlabel(), "Channel")
+
+    def test_range_cut_lag_and_no_data(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            acf = p.calculate_autocorrelation(100, channel_range="r", segment_s=5, write=False)
+        self.assertEqual(list(acf.columns), [102, 103, 104, 105])
+        self.assertAlmostEqual(acf.index[-1], 4.99)
+        self.assertTrue(logs.has("max_lag_s = 100 s cut to 4.99 s", "WARNING"))
+        self.assertIsNone(p.autocorrelation_file)
+        p.dfdas = None
+        with LogCapture():
+            self.assertIsNone(p.calculate_autocorrelation(1.0))
+            self.assertIsNone(p.plot_autocorrelation(show=False) if p.autocorrelation is None else None)
 
 
 if __name__ == "__main__":

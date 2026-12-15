@@ -411,6 +411,8 @@ class DASProcessor(PlottingMixin):
         self.coherence_matrix = None  # last calculate_coherence_matrix (DataFrame)
         self.coherence_file = None
         self.external_correlation = None  # last correlate_external (ExternalCorrelation)
+        self.autocorrelation = None   # last calculate_autocorrelation (DataFrame)
+        self.autocorrelation_file = None
         
         # New attributes to store parameters calculated during processing
         self.datetime_start = None
@@ -1807,30 +1809,9 @@ class DASProcessor(PlottingMixin):
         if self.dfdas is None:
             logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
             return None
-        if channel_range is None:
-            channels = np.asarray(self.dfdas.columns)
-            label = "all channels"
-        else:
-            if channel_range not in self.channel_ranges:
-                raise ValueError(f"channel_range {channel_range!r} is not in channel_ranges "
-                                 f"(defaults.py): {sorted(self.channel_ranges)}")
-            sets = [ch for *_, ch in self._channel_range_sets(channel_range)]
-            channels = np.concatenate(sets) if sets else np.array([], dtype=int)
-            channels = channels[np.sort(np.unique(channels, return_index=True)[1])]
-            label = str(channel_range)
-        channels = channels[::max(1, int(channel_step))]
+        channels, data, label = self._selected_data(channel_range, channel_step, "Coherence matrix")
         if channels.size == 0:
-            logger.warning(f"Coherence matrix: no loaded channels in {label}.")
             return None
-
-        data = self.dfdas[channels].to_numpy(dtype=np.float64)
-        finite = np.isfinite(data).all(axis=0)
-        if not finite.all():
-            logger.warning(f"Coherence matrix: {np.sum(~finite)} channels with NaN or inf "
-                           f"samples left out (e.g. {channels[~finite][0]}).")
-            data, channels = data[:, finite], channels[finite]
-            if channels.size == 0:
-                return None
         if channels.size > 2000:
             logger.warning(f"Coherence matrix of {channels.size} channels: "
                            f"{channels.size ** 2 * 8 / 1e9:.1f} GB per frequency; "
@@ -2014,6 +1995,104 @@ class DASProcessor(PlottingMixin):
             return signal, signal.id
         name = getattr(signal, "name", None) if isinstance(signal, pd.Series) else None
         return signal, str(name) if name else "external"
+
+    def _selected_data(self, channel_range, channel_step, what):
+        """(channels, data (samples x channels, float64), label) for the loaded channels,
+        or those of ``channel_range`` (all its triplets, in order), thinned with
+        ``channel_step``; channels with NaN or inf samples are left out (with a warning).
+        Raises ValueError for an unknown ``channel_range``."""
+        if channel_range is None:
+            channels = np.asarray(self.dfdas.columns)
+            label = "all channels"
+        else:
+            if channel_range not in self.channel_ranges:
+                raise ValueError(f"channel_range {channel_range!r} is not in channel_ranges "
+                                 f"(defaults.py): {sorted(self.channel_ranges)}")
+            sets = [ch for *_, ch in self._channel_range_sets(channel_range)]
+            channels = np.concatenate(sets) if sets else np.array([], dtype=int)
+            channels = channels[np.sort(np.unique(channels, return_index=True)[1])]
+            label = str(channel_range)
+        channels = channels[::max(1, int(channel_step))]
+        if channels.size == 0:
+            logger.warning(f"{what}: no loaded channels in {label}.")
+            return channels, np.empty((len(self.dfdas), 0)), label
+        data = self.dfdas[channels].to_numpy(dtype=np.float64)
+        finite = np.isfinite(data).all(axis=0)
+        if not finite.all():
+            logger.warning(f"{what}: {np.sum(~finite)} channels with NaN or inf "
+                           f"samples left out (e.g. {channels[~finite][0]}).")
+            data, channels = data[:, finite], channels[finite]
+        return channels, data, label
+
+    def calculate_autocorrelation(self, max_lag_s, channel_range=None, channel_step=1,
+                                  freqmin=None, freqmax=None, segment_s=None, event=None,
+                                  suffix=None, output_dir=None, write=True):
+        """Autocorrelation of each channel for lags from 0 to ``max_lag_s``, normalised to
+        1 at lag 0 (see ``das_processor.correlation.autocorrelation``).
+
+        Args:
+            max_lag_s: Longest lag in seconds (cut to the record or segment length).
+            channel_range: Name in ``channel_ranges`` (defaults.py): the channels of all
+                its triplets (default: all loaded channels).
+            channel_step: Keep every n-th of those channels.
+            freqmin, freqmax: Band-pass in Hz before correlating (one of them gives a
+                high- or low-pass). The records are always detrended and tapered.
+            segment_s: Average the autocorrelations of consecutive segments of this
+                length (more stable for noise); None uses the whole record.
+            event, suffix: For the file name (default: the loaded event and the
+                time-lapse window suffix).
+            output_dir: Folder instead of ``path_params["correlation_path"]``
+                (default ``./CORRELATION/``).
+            write: Write ``<event><suffix>_autocorr_<channel_range or all>.csv``.
+
+        Returns a DataFrame indexed by ``lag_s`` with one column per channel (metadata in
+        ``.attrs``), also kept in ``self.autocorrelation`` (and the file in
+        ``self.autocorrelation_file``); None when no data is loaded or no channel is
+        left. Plot it with ``plot_autocorrelation``.
+
+        Raises:
+            ValueError: unknown ``channel_range`` or ``max_lag_s`` below one sample.
+        """
+        self.autocorrelation = self.autocorrelation_file = None
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+        channels, data, label = self._selected_data(channel_range, channel_step, "Autocorrelation")
+        if channels.size == 0:
+            return None
+        fs = 1.0 / float(self.dfdas.meta["dt"])
+        data = correlation.condition(data, fs, freqmin, freqmax)
+        lags, acf = correlation.autocorrelation(data, fs, max_lag_s, segment_s=segment_s)
+        if lags[-1] < max_lag_s - 0.5 / fs:
+            logger.warning(f"max_lag_s = {max_lag_s} s cut to {lags[-1]:g} s "
+                           "(the record or segment length).")
+
+        band = ""
+        if freqmin or freqmax:
+            band = f"{freqmin or 0:g}-{freqmax:g} Hz" if freqmax else f"above {freqmin:g} Hz"
+        event = event or self.event or "dfdas"
+        suffix = self.filename_suffix if suffix is None else suffix
+        from . import __version__
+        table = pd.DataFrame(acf, index=pd.Index(np.round(lags, 9), name="lag_s"), columns=channels)
+        table.attrs.update({
+            "event": event, "channel_range": label,
+            "channels": f"{channels.size} ({channels[0]}-{channels[-1]})",
+            "channel_step": channel_step, "dx": self.dfdas.meta.get("dx", ""), "band": band,
+            "max_lag_s": f"{lags[-1]:g}", "segment_s": segment_s or "", "fs_hz": f"{fs:g}",
+            "start": self.dfdas.index[0], "duration_s": f"{len(self.dfdas) / fs:g}",
+            "das_processor": __version__,
+        })
+        self.autocorrelation = table
+        where = ""
+        if write:
+            folder = output_dir or self.path_params.get("correlation_path") or "./CORRELATION/"
+            name = f"{str(event).replace(' ', '_')}{suffix}_autocorr_{str(label).replace(' ', '_')}.csv"
+            self.autocorrelation_file = correlation.write_table(os.path.join(folder, name), table,
+                                                                kind="autocorrelation")
+            where = f", written to {self.autocorrelation_file}"
+        logger.info(f"Autocorrelation of {channels.size} channels ({label}) up to "
+                    f"{lags[-1]:g} s{where}")
+        return table
 
     def _channel_range_sets(self, channel_range):
         """(min, max, step, loaded channels) for each triplet of a channel range."""

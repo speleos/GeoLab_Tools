@@ -1,5 +1,6 @@
-"""Correlation between DAS channels and an external signal (a hydrophone, seismometer,
-tide gauge, ... record).
+"""Correlations of DAS channels: with an external signal, and autocorrelations.
+
+External signal (a hydrophone, seismometer, tide gauge, ... record):
 
 The two records are put on a common time axis first: over the time they overlap, at
 the lower of the two sampling rates. The faster record is low-pass filtered (zero
@@ -16,7 +17,9 @@ lag means the DAS channel records the signal later than the external sensor.
 
 Times are seconds since 1970-01-01 UTC (POSIX); naive datetimes are taken as UTC.
 
-Result tables are CSV files with ``#`` metadata lines.
+Autocorrelation of each channel, normalised to 1 at lag 0, for lags 0 to
+``max_lag_s``: of the whole record, or the average over segments of ``segment_s``
+(more stable for noise). Tables are CSV files with ``#`` metadata lines.
 """
 from __future__ import annotations
 
@@ -194,7 +197,44 @@ class ExternalCorrelation:
     meta: dict = field(default_factory=dict, repr=False)
 
 
-# ---------------------------------------------------------------- tables and plots
+# ---------------------------------------------------------------- autocorrelation
+
+def autocorrelation(data: np.ndarray, fs: float, max_lag_s: float,
+                    segment_s: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Normalised autocorrelation of each column of ``data`` (samples, channels).
+
+    Args:
+        data: Conditioned samples (detrended, filtered as wanted).
+        fs: Sampling rate in Hz.
+        max_lag_s: Longest lag in seconds (cut to the record or segment length).
+        segment_s: Average the autocorrelations of consecutive, non-overlapping segments
+            of this length (each normalised to 1 at lag 0); None uses the whole record.
+
+    Returns (lags in s from 0 to max_lag_s, acf (n_lags, n_channels)). Channels
+    without energy give NaN.
+    """
+    data = np.atleast_2d(np.asarray(data, dtype=np.float64).T).T
+    n = data.shape[0]
+    seg = n if not segment_s else max(2, min(int(round(segment_s * fs)), n))
+    n_seg = n // seg
+    max_lag = int(min(round(max_lag_s * fs), seg - 1))
+    if max_lag < 1:
+        raise ValueError(f"max_lag_s = {max_lag_s} s is shorter than one sample")
+    nfft = next_fast_len(2 * seg - 1)
+    total = np.zeros((max_lag + 1, data.shape[1]))
+    counted = np.zeros(data.shape[1])
+    for k in range(n_seg):
+        x = data[k * seg:(k + 1) * seg]
+        x = x - x.mean(axis=0)
+        f = np.fft.rfft(x, nfft, axis=0)
+        ac = np.fft.irfft(np.abs(f) ** 2, nfft, axis=0)[:max_lag + 1]
+        ok = ac[0] > 0
+        total[:, ok] += ac[:, ok] / ac[0, ok]
+        counted += ok
+    with np.errstate(invalid="ignore", divide="ignore"):
+        acf = np.where(counted > 0, total / counted, np.nan)
+    return np.arange(max_lag + 1) / fs, acf
+
 
 def write_table(path, table: pd.DataFrame, meta: Mapping[str, object] | None = None,
                 kind: str = "table") -> str:
@@ -213,7 +253,8 @@ def write_table(path, table: pd.DataFrame, meta: Mapping[str, object] | None = N
 
 
 def read_table(path) -> pd.DataFrame:
-    """Read a table written by ``write_table`` (e.g. external correlation results). The metadata (strings) are in ``.attrs``; numeric column labels (channels)
+    """Read a table written by ``write_table`` (autocorrelations, external correlation
+    results). The metadata (strings) are in ``.attrs``; numeric column labels (channels)
     are converted back to numbers."""
     meta = {}
     with open(path, encoding="utf-8") as f:
@@ -232,6 +273,24 @@ def read_table(path) -> pd.DataFrame:
     return table
 
 
+def _axis_formatter(channels, dx):
+    def label(pos, _):
+        i = int(round(pos))
+        if not 0 <= i < len(channels):
+            return ""
+        return f"{channels[i] * dx / 1000:.2f}" if dx else f"{channels[i]}"
+    return label
+
+
+def _dx(meta, distance):
+    if not distance:
+        return None
+    try:
+        return float(meta["dx"]) or None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _save(fig, filename, formats, show):
     import matplotlib.pyplot as plt
     if filename:
@@ -242,6 +301,63 @@ def _save(fig, filename, formats, show):
             fig.savefig(f"{filename}.{fmt}", dpi=300, bbox_inches="tight")
     if show:
         plt.show()
+
+
+def plot_autocorrelation(acf, filename: str | None = None, title: str | None = None,
+                         distance: bool = True, cmap: str = "RdBu_r",
+                         formats=("png", "pdf"), show: bool = True):
+    """Plot autocorrelations: an image of lag against channel, and above it the mean
+    over the channels.
+
+    Args:
+        acf: DataFrame from ``DASProcessor.calculate_autocorrelation`` (index ``lag_s``,
+            one column per channel) or the path of its file.
+        filename: Save as ``<filename>.<format>`` for each of ``formats``.
+        title: Default: the event and the band from the metadata.
+        distance: Cable distance in km (channel x ``dx``) instead of channel numbers.
+        cmap: Colour map, from -1 to 1.
+        show: Call ``plt.show()``.
+
+    Channels are drawn one column each, so gaps between channel ranges are not to scale.
+    Returns the figure.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+    if not isinstance(acf, pd.DataFrame):
+        acf = read_table(acf)
+    meta = acf.attrs
+    lags = acf.index.to_numpy(dtype=float)
+    channels = np.asarray(acf.columns)
+    dx = _dx(meta, distance)
+
+    fig, (ax_mean, ax) = plt.subplots(2, 1, figsize=(9, 8), sharex=False,
+                                      gridspec_kw={"height_ratios": [1, 3]})
+    half = (lags[1] - lags[0]) / 2 if lags.size > 1 else 0.5
+    im = ax.imshow(acf.to_numpy(dtype=float), aspect="auto", origin="upper", cmap=cmap,
+                   vmin=-1, vmax=1, interpolation="nearest",
+                   extent=(-0.5, channels.size - 0.5, lags[-1] + half, lags[0] - half))
+    ax.xaxis.set_major_locator(MaxNLocator(8, integer=True))
+    ax.xaxis.set_major_formatter(FuncFormatter(_axis_formatter(channels, dx)))
+    ax.set_xlabel("Cable distance (km)" if dx else "Channel")
+    ax.set_ylabel("Lag (s)")
+    fig.colorbar(im, ax=ax, label="Autocorrelation", pad=0.02)
+
+    mean = np.nanmean(acf.to_numpy(dtype=float), axis=1) if channels.size else np.array([])
+    ax_mean.plot(lags, mean, color="k", lw=1)
+    ax_mean.axhline(0, color="0.6", lw=0.6)
+    ax_mean.set_xlim(lags[0], lags[-1])
+    ax_mean.set_xlabel("Lag (s)")
+    ax_mean.set_ylabel(f"Mean of {channels.size}\nchannels")
+    ax_mean.grid(alpha=0.3)
+    if title is None:
+        parts = [str(meta.get("event", "")).strip(), str(meta.get("band", "")).strip()]
+        title = "  ".join(p for p in parts if p)
+    if title:
+        ax_mean.set_title(title)
+    fig.tight_layout()
+    _save(fig, filename, formats, show)
+    return fig
 
 
 def plot_external_correlation(result: ExternalCorrelation, filename: str | None = None,
