@@ -28,6 +28,9 @@ sources={
 		{"operation":'plot_channel_spectrogram', "params":{"fmax": 50}},  # first loaded channel, or "channel": N
 		{"operation":'plot_channels_spectrogram', "params":{"n_channels": 4,  # evenly spaced along the cable,
 		                                                    "fmax": 50, "waveforms": True}},  # or "channels": [...]
+		{"operation":'calculate_coherence_spectrum', "params":{"channel_a": 1000, "channel_b": 1100,  # nearest loaded ones
+		                                                       "segment_s": 5}},  # at least 2 segments in the window
+		{"operation":'plot_coherence_spectrum', "params":{}},  # the spectrum just calculated
 		]
 	},
 
