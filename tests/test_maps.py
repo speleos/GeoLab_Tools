@@ -13,7 +13,10 @@ from _support import package
 pkg = package()
 maps = pkg.maps
 
-HAVE_CARTOPY = importlib.util.find_spec("cartopy") is not None
+try:
+    HAVE_CARTOPY = importlib.util.find_spec("cartopy") is not None
+except (ImportError, ValueError):
+    HAVE_CARTOPY = False
 try:                                                    # the tests may have put in an empty stand-in
     import h5py
     HAVE_H5PY = hasattr(h5py, "__version__")

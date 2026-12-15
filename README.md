@@ -16,9 +16,11 @@ Work is organised around **events**. An event is a dictionary in `sources.py` th
 8. [Whale call detection](#whale-call-detection)
 9. [Output files and logs](#output-files-and-logs)
 10. [Logging and verbosity](#logging-and-verbosity)
-11. [Troubleshooting](#troubleshooting)
-12. [Development](#development)
-13. [License and credits](#license-and-credits)
+11. [Command line](#command-line)
+12. [Troubleshooting](#troubleshooting)
+13. [Development](#development)
+14. [Version history](#version-history)
+15. [License and credits](#license-and-credits)
 
 ## Installation
 
@@ -64,6 +66,8 @@ Existing files are never overwritten (use `init_config(overwrite=True)` to reset
 
 **2. Edit them.** In `defaults.py` set your data paths, channel ranges and station coordinates. In `sources.py` define the events you want to process.
 
+If you already have a `sources.py` from a version before 0.4.0, convert it once with `das-processor convert-sources` (see [Converting an older `sources.py`](#converting-an-older-sourcespy)).
+
 Whale-call detection (optional) needs a template file in the folder where you run it; `init_whale_templates()` copies the bundled one (`FIN_100Hz.txt`), see [Whale call detection](#whale-call-detection).
 
 **3. Run** (a complete script is shown in [Running events](#running-events)):
@@ -96,7 +100,7 @@ DAS.dfdas                                           # the loaded data
 
 ### `sources.py`
 
-Defines one dictionary called `sources`, with one entry per event. See the next section.
+Defines one dictionary called `sources`, with one entry per event. See the next section. The template from `das-processor init` lists the fields at the top and has an example of each kind of event: an earthquake, a record section with the location map, a cross-correlation, a time lapse, an S3 download, a deletion dry run and a channel subset.
 
 ## Defining an event with processing steps
 
@@ -147,7 +151,38 @@ In the `earthquake` dict, `local` (`True`/`False`) sets whether the record-secti
 
 `validate_sources(sources)` checks every event and returns `{event: [problems]}` (empty when all are valid). `process_events` checks the events it is asked to run before it starts.
 
-> **Older `sources.py` files.** Events with `"type": "seismic"` and `latitude`, `longitude`, `depth` and `magnitude` at the top level, and `"mode": "seismic"`, still run, with a deprecation warning. Move the four fields into an `earthquake` dict and drop `type`/`mode`.
+### Converting an older `sources.py`
+
+Before version 0.4.0 an earthquake was marked with `"type": "seismic"`, with `latitude`, `longitude`, `depth`, `magnitude` (and `local`) at the top level of the event, and many events also had `"mode": "seismic"`. Such files still run, with a deprecation warning for each event, and `validate_sources` reports them. Convert them once:
+
+```bash
+das-processor convert-sources sources.py --dry-run   # show the changes as a diff, write nothing
+das-processor convert-sources sources.py             # convert; the original is kept as sources.py.bak
+das-processor convert-sources old.py -o sources.py   # write the result to another file
+```
+
+or from Python:
+
+```python
+from das_processor import convert_sources
+result = convert_sources("sources.py")      # dry_run=True, output=..., backup=False also work
+print(result.report())
+```
+
+What the conversion does:
+
+| Old | New |
+|---|---|
+| `"type": "seismic"` (or any type starting with `seismic`) with the four fields | `"earthquake": {"latitude": ..., "longitude": ..., "depth": ..., "magnitude": ..., "local": ...}`; the fields and `type` are removed |
+| `"mode": "seismic"` | removed (the default mode, `"load"`, does the same) |
+| `"type": "seismic"` next to an `earthquake` dict | removed |
+
+The file is edited in place as text: comments, spacing and all other fields stay as they were, and a comment that sat on a moved field's line is kept on the `earthquake` line. Before writing, the tool checks that the new file parses and holds exactly the converted events. A file that needs no change is not rewritten, so running it twice is safe.
+
+It does not guess. These cases are listed under "Left unchanged" and need a decision:
+
+- an event with `type: "seismic"` but not all four fields;
+- an event that is not an earthquake but has `latitude`, `magnitude`, `local`... Those fields were never used for such events: put them in an `earthquake` dict if the window should be cut at the P arrival, or delete them.
 
 ### The process chain
 
@@ -542,13 +577,26 @@ Warnings and errors are prefixed with their level. A log file, `DAS_processor_<Y
 
 To integrate with your own logging, configure the logger named `das_processor`. If your application already has a console handler on the root logger, the package uses it instead of adding its own.
 
+## Command line
+
+The package installs one command, `das-processor`:
+
+| Command | What it does |
+|---|---|
+| `das-processor init [FOLDER] [--overwrite]` | Copies the templates `defaults.py` and `sources.py` to `FOLDER` (default: the current folder). Existing files are kept unless `--overwrite` |
+| `das-processor convert-sources [FILE] [-o OUTPUT] [--dry-run] [--no-backup]` | Converts an older `sources.py` (default: `./sources.py`) to the current layout; see [Converting an older `sources.py`](#converting-an-older-sourcespy) |
+
+`das-processor <command> --help` lists the options. Neither command needs obspy, h5py or matplotlib.
+
 ## Troubleshooting
+
+**Warnings "type 'seismic' with top-level coordinates is deprecated" or "mode 'seismic' is deprecated"**: the `sources.py` predates version 0.4.0. Run `das-processor convert-sources sources.py`.
 
 **`ModuleNotFoundError: No module named 'sources'`**: the configuration files are not in the current folder. Run `das-processor init` there, or start Python from the folder that contains them.
 
 **`<event>: '<name>' does not exist in the defined channel_ranges`**: the event's `channel_ranges` value is not a key in `channel_ranges` in `defaults.py`.
 
-**`KeyError` on `station_coordinates[station]`**: `exec_params["station"]` is not defined in `station_coordinates`.
+**`KeyError: "<event>: exec_params['station'] = ... is not a key of station_coordinates"`**: earthquakes need `exec_params["station"]` in `station_coordinates` to compute the P arrival.
 
 **No files found / "Skipping event due to missing directories"**: the raw data folder must contain `YYYYMMDD` sub-folders. Check `DAS_data_path` in the event, or `experiment_path` in `path_params`, and that the dates cover the window.
 
@@ -572,13 +620,16 @@ src/das_processor/
     das_io.py          HDF5 / DAS file I/O: DictFile, DASDataFrame, find_DAS_files, load_DAS_files
     plotting.py        PlottingMixin: every plot_* method of DASProcessor
     whale.py           baleen whale detection on ObsPy streams (usable without a processor)
-    coords.py          channel coordinates (cached CSV), geometry, station names, travel times
+    coords.py          channel coordinates (cached CSV), geometry, station names, travel times,
+                       earthquake parameters of an event (get_earthquake)
+    maps.py            event location map (cartopy)
+    convert.py         converts older sources.py files (das-processor convert-sources)
     stationxml.py      StationXML creation
     filters.py         decimation and anti-alias filters
     scaling.py         int32 scaling for MiniSEED output
     s3.py              download from S3
     _log.py            logging setup
-    config.py, cli.py  `das-processor init` and the configuration helpers
+    config.py, cli.py  the `das-processor` command and the configuration helpers
     templates/         defaults.py, sources.py and the bundled whale template
 tests/                 unit tests (not installed with the package)
 ```
@@ -593,6 +644,21 @@ pytest tests                              # also works
 ```
 
 The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py: the I/O boundaries are replaced by fakes, so they run quickly and without data files. See [`tests/README.md`](tests/README.md) for what is covered and how to add tests.
+
+## Version history
+
+The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.0** (December 2026)
+
+- Earthquakes are described by an `"earthquake"` dict (latitude, longitude, depth, magnitude, optional `local`). `"seismic"` is no longer a type or a mode; `mode` defaults to `"load"`. Older files still run with a warning, and `das-processor convert-sources` converts them.
+- `validate_sources` accepts the dict or the module and checks modes and the fields each mode needs; `process_events` checks the selected events before running.
+- `time_lapse` windows are exported to `<event>_<YYYYmmdd_HHMM>.hdf5` (with `save_DFDAS`) and loaded from there on later runs.
+- `plot_record_sections`: `agc`, `agc_window_s`, `t_phase`, `freqmin`, `freqmax`, and a cartopy location map beside the GMT script (`plot_map`, `map_extent`, `bathymetry_grid`; cartopy via the `maps` extra).
+- `plot_seismic_enhanced` is titled with the event name.
+- Fixes: the file header's GPS status (0 = locked) was read the wrong way round; a missing `exec_params["station"]` crashed every event; a missing `window_in` crashed; trim times no longer change `sources`; `delete_event_data` returns the file list.
+
+Earlier versions: see the git history (`git log v0.3.0`).
 
 ## License and credits
 

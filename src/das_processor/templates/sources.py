@@ -1,3 +1,22 @@
+# Events to process. The key is the event name (used in output file names).
+#
+# Fields (see the README for all of them):
+#   start_time       window start; for an earthquake, the origin time
+#   end_time / window_duration
+#                    window end, or its length in seconds (one of the two is required)
+#   window_in        seconds before start_time (or before the P arrival) to include (default 0)
+#   channel_ranges   name of a channel range in defaults.py
+#   GPS              True if the interrogator clock was GPS-locked (else clock_offset is applied)
+#   earthquake       optional: makes the event an earthquake, cut around the P arrival at
+#                    exec_params["station"]. A dict with latitude, longitude, depth (km),
+#                    magnitude and optionally local (True/False: overrides the 100 km test
+#                    the record-section plots use)
+#   mode             optional: "load" (default), "time_lapse", "s3_download" or "delete_data"
+#   process_chain    optional list of {"operation": <DASProcessor method>, "params": {...}}
+#
+# An older sources.py ("type": "seismic" with the earthquake fields at the top level,
+# "mode": "seismic") is converted with:  das-processor convert-sources sources.py
+
 sources={
 "EQ_20260413": # an earthquake: the window starts window_in seconds before the P arrival at exec_params["station"]
 	{"start_time": '2026-04-13 08:30:00.0',  # origin time
@@ -6,6 +25,19 @@ sources={
 	'process_chain':[
 		{"operation":'decimate_dfdas', "params":{"factors": [2]}},
 		{"operation":'plot_seismic_section', "params":{}},
+		]
+	},
+
+"EQ_RECORD_SECTION": # an earthquake plotted as a record section, with the location map (cartopy and ./plot_GMTmap.sh)
+	{"start_time": '2026-04-13 08:30:00.0',  # origin time
+	"end_time": '2026-04-13 08:32:00.0',
+	"earthquake": {"latitude": 31.51, "longitude": -16.21, "depth": 10.0, "magnitude": 2.7,
+	               "local": True},  # local: treat as a local earthquake in the plots, whatever the distance
+	"window_in": 10, "GPS": True, "channel_ranges": 'seismic10',
+	'process_chain':[
+		{"operation":'decimate_dfdas', "params":{"factors": [5]}},
+		{"operation":'plot_record_sections', "params":{"agc": True, "t_phase": True,   # AGC and T phase,
+		                                               "freqmin": 0.5, "freqmax": 20}},  # as plot_seismic_enhanced
 		]
 	},
 
@@ -23,6 +55,8 @@ sources={
 	},
 
 "DECIMATE_MSEED": # loads a day of data at a time, decimates it, saves individual channels as separate miniSEED files
+                  # each day is exported to EVENTS/DECIMATE_MSEED_<YYYYmmdd_HHMM>.hdf5 when save_DFDAS is on,
+                  # and loaded from there on later runs
 	{"start_time":'2024-08-03 08:30:00.0',
 	"window_in": 0, "GPS": True, "channel_ranges": 'mseed_A',
 	"DAS_data_path": './DATA2/DATA_dphi' , # overrides the default path for DAS data
@@ -53,6 +87,12 @@ sources={
 		{"operation":'dfdas_to_mseed', "params":{"write": 'stream', "stationXML": True}},
 		]
 	} ,
+
+"DELETE_RAW": # lists the raw files of the interval; process_events only does a dry run (nothing is deleted)
+	{"start_time": "2023-10-29 00:00:00" ,
+	"end_time": "2023-10-30 00:00:00" ,
+	"mode": 'delete_data' ,
+	"DAS_data_path": './S3-DATA/'} ,
 
 "SUBSET": # if event data has already been saved with this name, it will load it and extract a subset of offsets
 		  # if not, it will load the data according to the supplied channel ranges and then extract the subset

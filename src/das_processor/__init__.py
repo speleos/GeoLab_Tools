@@ -5,8 +5,9 @@ GPL-3.0). See the LICENSE file.
 
 Usage
 -----
-    das-processor init            # copies defaults.py and sources.py to ./
-    from das_processor import *   # process_events, DASProcessor, create_global_params, ...
+    das-processor init                      # copies defaults.py and sources.py to ./
+    das-processor convert-sources sources.py  # converts a sources.py from before 0.4.0
+    from das_processor import *             # process_events, DASProcessor, create_global_params, ...
 
 The names below are loaded lazily, from the module that defines them, so that
 ``das-processor init`` and ``import das_processor`` work without importing obspy,
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
-    __version__ = "0.2.0"
+    __version__ = "0.4.0"
 
 from .config import init_config, init_whale_templates, load_config
 
@@ -61,6 +62,7 @@ _EXPORTS = {
         "clear_coords_cache",
     ),
     ".maps": ("plot_event_map",),
+    ".convert": ("convert_sources",),
     ".stationxml": ("station_xml_creation",),
     ".filters": ("get_cheby2_coeffs", "zerophase_chebyshev_lowpass_filter"),
     ".s3": ("get_data_from_S3",),
@@ -107,6 +109,7 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
         validate_source_channel_ranges,
         validate_sources,
     )
+    from .convert import convert_sources
     from .filters import get_cheby2_coeffs, zerophase_chebyshev_lowpass_filter
     from .maps import plot_event_map
     from .s3 import get_data_from_S3
