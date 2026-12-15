@@ -213,8 +213,9 @@ Commonly used operations:
 | `plot_external_correlation` | `result`, `filename`, `title`, `distance` | Plots the last (or a given) `correlate_external` result |
 | `calculate_autocorrelation` | `max_lag_s`, `channel_range`, `channel_step` (1), `freqmin`, `freqmax`, `segment_s`, `write` (True) | Autocorrelation of each channel up to `max_lag_s`; see [Autocorrelation](#autocorrelation) |
 | `plot_autocorrelation` | `acf`, `filename`, `title`, `distance`, `cmap` | Plots autocorrelations against lag and cable distance |
-| `beamform` | `freqmin`, `freqmax`, `win_len_s` (2), `win_frac` (0.5), `slowness_max` (1), `slowness_step` (0.02), `method` (`"bartlett"`), `geometry` (`"coords"`), `channel_range`, `channel_step`, `prewhiten`, `write` | Sliding-window f-k beamforming with ObsPy; see [Beamforming](#beamforming) |
+| `beamform` | `freqmin`, `freqmax`, `win_len_s` (2), `win_frac` (0.5), `slowness_max` (1), `slowness_step` (0.02), `method` (`"bartlett"`), `geometry` (`"coords"`), `channel_range`, `channel_step`, `prewhiten`, `write`, `keep_maps` (True) | Sliding-window f-k beamforming with ObsPy; see [Beamforming](#beamforming) |
 | `plot_beamforming` | `table`, `filename`, `title` | Plots beamforming results against time |
+| `plot_beamforming_map` | `maps`, `window`, `filename`, `title`, `velocities` | 2-D beamforming plot: the slowness plane, or slowness along the cable against time |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
 | `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
@@ -417,15 +418,23 @@ DAS.plot_autocorrelation(acf)
 
 `plot_beamforming` draws relative and absolute power, back azimuth (or slowness along the cable) and apparent velocity against time, each point coloured by its relative power, to `<figures_path>/<event><suffix>_beam.png` and `.pdf`.
 
+With `keep_maps=True` (default) `beamform` also keeps the relative power over the whole slowness grid of every window, as a `BeamMaps` in `self.beamforming_maps` (`power` with shape windows x east slowness x north slowness, `slowness_x`, `slowness_y`, `times`), and saves it next to the table as `.npz` (`BeamMaps.load(path)` reads it). The maps are skipped, with a warning, when they would need more than 1 GB. `plot_beamforming_map` draws them in 2-D, to `<figures_path>/<event><suffix>_beam_map.png` and `.pdf`:
+
+- **`"coords"` geometry:** the slowness plane, for one `window` (a number or a time; the nearest window is used) or averaged over all windows (default). The axes point towards the source, so the peak (red cross) lies in the direction of the back azimuth; circles mark apparent `velocities` (default 1.5, 3 and 6 km/s). The legend gives the peak's back azimuth, slowness and velocity. The shape of the peak shows the array response of the cable: a straight stretch smears it at right angles to the cable.
+- **`"line"` geometry:** relative power against time and slowness along the cable (positive: towards the far end), with the peak of each window marked, like a vespagram.
+
 ```python
 beams = DAS.beamform(2, 10, win_len_s=4, slowness_max=1.0, channel_range="seismic10")
 DAS.plot_beamforming()
+DAS.plot_beamforming_map()                     # mean slowness plane
+DAS.plot_beamforming_map(window="2026-04-13T08:30:12")
 beams.loc[beams["rel_power"] > 0.5, ["backazimuth", "velocity"]]
 ```
 
 ```python
 {"operation": "beamform", "params": {"freqmin": 2, "freqmax": 10, "win_len_s": 4, "channel_step": 10}},
 {"operation": "plot_beamforming", "params": {}},
+{"operation": "plot_beamforming_map", "params": {}},
 ```
 
 References: Beyreuther et al. (2010) and Krischer et al. (2015) for ObsPy; Capon (1969) for the minimum-variance method; Rost & Thomas (2002) for array methods; van den Ende & Ampuero (2021) for beamforming with DAS. See [References](#references).
@@ -647,7 +656,7 @@ These do not need a processor or an event, and can be imported from `das_process
 | `compute_coherence_matrix(data, fs, ...)`, `plot_coherence_matrix(matrix, ...)`, `read_coherence(path)`, `write_coherence(...)` | Coherence matrices on any array, their files and plots (see [Coherence matrix](#coherence-matrix)) |
 | `plot_external_correlation(result, ...)`, `ExternalCorrelation` | Plot and result type of `correlate_external`; `das_processor.correlation` also has `align`, `xcorr` and `read_table` |
 | `autocorrelation(data, fs, max_lag_s, ...)`, `plot_autocorrelation(acf, ...)` | Autocorrelations of any array and their plot (see [Autocorrelation](#autocorrelation)) |
-| `plot_beamforming(table, ...)`, `read_beamforming(path)` | Beamforming plot and files; `das_processor.beamforming.array_processing(stream, ...)` beamforms any ObsPy Stream with coordinates (see [Beamforming](#beamforming)) |
+| `plot_beamforming(table, ...)`, `plot_beamforming_map(maps, ...)`, `read_beamforming(path)`, `BeamMaps` | Beamforming plot and files; `das_processor.beamforming.array_processing(stream, ...)` beamforms any ObsPy Stream with coordinates (see [Beamforming](#beamforming)) |
 
 ## Whale call detection
 
@@ -738,7 +747,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | Coherence matrix | `path_params["coherence_path"]/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`calculate_coherence_matrix`); plot `path_params["figures_path"]/<event><suffix>_coherence.png/.pdf` |
 | External correlation | `path_params["correlation_path"]/<event><suffix>_xcorr_<trace>_ch<channel>.csv` (`correlate_external`); plot `path_params["figures_path"]/<event><suffix>_xcorr_<channel>.png/.pdf` |
 | Autocorrelation | `path_params["correlation_path"]/<event><suffix>_autocorr_<channel_range>.csv` (`calculate_autocorrelation`); plot `path_params["figures_path"]/<event><suffix>_autocorr.png/.pdf` |
-| Beamforming | `path_params["beamforming_path"]/<event><suffix>_beam_<method>_<fmin>-<fmax>Hz.csv` (`beamform`); plot `path_params["figures_path"]/<event><suffix>_beam.png/.pdf` |
+| Beamforming | `path_params["beamforming_path"]/<event><suffix>_beam_<method>_<fmin>-<fmax>Hz.csv` (`beamform`), power maps `.npz` beside it; plots `path_params["figures_path"]/<event><suffix>_beam.png/.pdf` and `_beam_map.png/.pdf` |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
@@ -833,6 +842,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.8** (December 2026)
+
+- `plot_beamforming_map`: 2-D beamforming plot, the slowness plane (one window or the mean) or slowness along the cable against time. `beamform` keeps the power maps of every window (`keep_maps`, `BeamMaps`, saved as `.npz`).
 
 **0.4.7** (December 2026)
 

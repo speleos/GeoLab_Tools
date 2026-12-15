@@ -488,6 +488,38 @@ class PlottingMixin:
         logger.info(f"Beamforming plot saved to {filename}.png/.pdf")
         return fig
 
+    def plot_beamforming_map(self, maps=None, window=None, filename=None, title=None,
+                             velocities=(1.5, 3.0, 6.0), event=None, suffix="", show=True):
+        """2-D beamforming plot from the power maps of ``beamform``: the slowness plane
+        (one window, or the mean of all) for the ``"coords"`` geometry, or power against
+        time and slowness along the cable for ``"line"``.
+
+        Args:
+            maps: A ``BeamMaps`` or the path of its ``.npz`` (default: the last
+                ``beamform``, run with ``keep_maps=True``).
+            window: Window number or time for the slowness plane; None averages all.
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_beam_map``); PNG and PDF are written.
+            title: Default: the event, method, band and window.
+            velocities: Apparent velocities (km/s) drawn as circles.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there are no maps.
+        """
+        maps = self.beamforming_maps if maps is None else maps
+        if maps is None:
+            logger.warning("No beamforming maps to plot: run beamform() with keep_maps=True.")
+            return None
+        if filename is None:
+            event = event or self.event or "beam"
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_beam_map")
+        fig = _beamforming.plot_beamforming_map(maps, window=window, filename=filename,
+                                                title=title, velocities=velocities, show=show)
+        logger.info(f"Beamforming map saved to {filename}.png/.pdf")
+        return fig
+
     def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r'):
         """
         Plots all cross-correlation results as a 2D heatmap/waterfall plot.

@@ -415,6 +415,7 @@ class DASProcessor(PlottingMixin):
         self.autocorrelation_file = None
         self.beamforming = None       # last beamform (DataFrame)
         self.beamforming_file = None
+        self.beamforming_maps = None  # and its power maps (BeamMaps)
         
         # New attributes to store parameters calculated during processing
         self.datetime_start = None
@@ -2099,7 +2100,7 @@ class DASProcessor(PlottingMixin):
     def beamform(self, freqmin, freqmax, win_len_s=2.0, win_frac=0.5, slowness_max=1.0,
                  slowness_step=0.02, method="bartlett", geometry="coords", channel_range=None,
                  channel_step=1, prewhiten=False, event=None, suffix=None, output_dir=None,
-                 write=True):
+                 write=True, keep_maps=True):
         """Sliding-window f-k beamforming of the loaded channels with ObsPy's
         ``array_processing`` (conventional/Bartlett or Capon); see
         ``das_processor.beamforming`` for the method, geometries and references.
@@ -2123,7 +2124,11 @@ class DASProcessor(PlottingMixin):
                 time-lapse window suffix).
             output_dir: Folder instead of ``path_params["beamforming_path"]``
                 (default ``./BEAMFORMING/``).
-            write: Write ``<event><suffix>_beam_<method>_<freqmin>-<freqmax>Hz.csv``.
+            write: Write ``<event><suffix>_beam_<method>_<freqmin>-<freqmax>Hz.csv``
+                (and the power maps to the same name with ``.npz``).
+            keep_maps: Keep the power over the whole slowness grid of every window in
+                ``self.beamforming_maps`` (a ``BeamMaps``), for
+                ``plot_beamforming_map``; skipped, with a warning, above 1 GB.
 
         Returns a DataFrame indexed by window start (UTC) with ``rel_power``,
         ``abs_power``, ``backazimuth``, ``slowness``, ``velocity`` (and
@@ -2134,7 +2139,7 @@ class DASProcessor(PlottingMixin):
             ValueError: bad band or grid, fewer than 3 channels, data shorter than a
                 window, or unknown ``channel_range``/``method``/``geometry``.
         """
-        self.beamforming = self.beamforming_file = None
+        self.beamforming = self.beamforming_file = self.beamforming_maps = None
         if self.dfdas is None:
             logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
             return None
@@ -2190,10 +2195,18 @@ class DASProcessor(PlottingMixin):
             tr.stats.coordinates = AttribDict(positions[i])
             stream.append(tr)
 
-        table = beamforming.array_processing(
+        if keep_maps:
+            map_size = beamforming.maps_bytes(len(self.dfdas) * dt, win_len_s, win_frac,
+                                              slowness_max, slowness_step, geometry)
+            if map_size > 1e9:
+                logger.warning(f"Beamforming maps would need {map_size / 1e9:.1f} GB: not kept "
+                               "(coarser slowness_step, smaller slowness_max or larger win_frac).")
+                keep_maps = False
+        result = beamforming.array_processing(
             stream, freqmin, freqmax, win_len_s=win_len_s, win_frac=win_frac,
             slowness_max=slowness_max, slowness_step=slowness_step, method=method,
-            prewhiten=prewhiten, geometry=geometry)
+            prewhiten=prewhiten, geometry=geometry, return_maps=keep_maps)
+        table, maps = result if keep_maps else (result, None)
         event = event or self.event or "dfdas"
         suffix = self.filename_suffix if suffix is None else suffix
         from . import __version__
@@ -2206,6 +2219,9 @@ class DASProcessor(PlottingMixin):
             "reference": "ObsPy array_processing (Beyreuther et al. 2010; Krischer et al. 2015)",
         })
         self.beamforming = table
+        if maps is not None:
+            maps.meta.update(table.attrs)
+        self.beamforming_maps = maps
         where = ""
         if write:
             folder = output_dir or self.path_params.get("beamforming_path") or "./BEAMFORMING/"
@@ -2213,6 +2229,8 @@ class DASProcessor(PlottingMixin):
                     f"{freqmin:g}-{freqmax:g}Hz.csv")
             self.beamforming_file = beamforming.write_beamforming(os.path.join(folder, name), table)
             where = f", written to {self.beamforming_file}"
+            if maps is not None:
+                maps.save(os.path.splitext(self.beamforming_file)[0] + ".npz")
         best = table["rel_power"].idxmax()
         logger.info(f"Beamforming ({method}, {geometry}, {channels.size} channels, {freqmin:g}-"
                     f"{freqmax:g} Hz): {len(table)} windows; strongest at {best}: "

@@ -44,6 +44,9 @@ recorded weakly or not at all, and the response depends on the wave type.
 """
 from __future__ import annotations
 
+import os
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
@@ -65,10 +68,49 @@ def steering_bytes(n_channels: int, fs: float, win_len_s: float, freqmin: float,
     return max(0, nhigh - nlow + 1) * n_grid * n_channels * 16
 
 
+@dataclass
+class BeamMaps:
+    """Relative beam power over the slowness grid for every window.
+
+    ``power`` has shape (n_windows, n_x, n_y): x is the east (or along-cable) slowness
+    ``slowness_x``, y the north slowness ``slowness_y`` (a single 0 for the ``"line"``
+    geometry), both in s/km and pointing in the direction of propagation. ``times``
+    are the window starts (UTC).
+    """
+    power: np.ndarray
+    slowness_x: np.ndarray
+    slowness_y: np.ndarray
+    times: pd.DatetimeIndex
+    geometry: str
+    meta: dict
+
+    def save(self, path) -> str:
+        """Save as a compressed ``.npz`` file; returns the path."""
+        folder = os.path.dirname(os.fspath(path))
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        np.savez_compressed(path, power=self.power, slowness_x=self.slowness_x,
+                            slowness_y=self.slowness_y,
+                            times=self.times.to_numpy(dtype="datetime64[ns]").astype("int64"),
+                            geometry=self.geometry,
+                            meta_keys=np.array(list(self.meta), dtype=str),
+                            meta_values=np.array([str(v) for v in self.meta.values()], dtype=str))
+        return os.fspath(path)
+
+    @classmethod
+    def load(cls, path) -> "BeamMaps":
+        with np.load(path) as f:
+            return cls(power=f["power"], slowness_x=f["slowness_x"], slowness_y=f["slowness_y"],
+                       times=pd.DatetimeIndex(pd.to_datetime(f["times"], unit="ns"), name="time"),
+                       geometry=str(f["geometry"]),
+                       meta=dict(zip(f["meta_keys"].tolist(), f["meta_values"].tolist())))
+
+
 def array_processing(stream, freqmin: float, freqmax: float, win_len_s: float = 2.0,
                      win_frac: float = 0.5, slowness_max: float = 1.0,
                      slowness_step: float = 0.02, method: str = "bartlett",
-                     prewhiten: bool = False, geometry: str = "coords") -> pd.DataFrame:
+                     prewhiten: bool = False, geometry: str = "coords",
+                     return_maps: bool = False):
     """Run ObsPy's sliding-window beamformer on a Stream with coordinates.
 
     Args:
@@ -85,11 +127,14 @@ def array_processing(stream, freqmin: float, freqmax: float, win_len_s: float = 
             module notes on ObsPy's single-snapshot Capon).
         prewhiten: Prewhiten the spectra in each window.
         geometry: ``"coords"`` (2-D) or ``"line"`` (1-D along the cable).
+        return_maps: Also keep the power over the whole slowness grid of every window
+            (for ``plot_beamforming_map``), as float32.
 
     Returns a DataFrame indexed by the window start (UTC) with ``rel_power`` (power of
     the beam relative to the power of the channels: 0-1, semblance-like, for
     Bartlett), ``abs_power``, ``backazimuth`` (degrees), ``slowness`` (s/km) and
     ``velocity`` (km/s); for ``"line"`` also ``cable_slowness`` (s/km, signed).
+    With ``return_maps``, returns (DataFrame, ``BeamMaps``).
     """
     from obspy.signal.array_analysis import array_processing as obspy_array_processing
 
@@ -114,13 +159,18 @@ def array_processing(stream, freqmin: float, freqmax: float, win_len_s: float = 
         raise ValueError(f"the data ({etime - stime:g} s) are shorter than one window ({win_len_s} s)")
 
     sll_y, slm_y = (-slowness_max, slowness_max) if geometry == "coords" else (0.0, 0.0)
+    maps = []
+
+    def store(relpow_map, abspow_map, offset):        # ObsPy reuses the arrays: copy
+        maps.append(np.asarray(relpow_map, dtype=np.float32).copy())
+
     out = obspy_array_processing(
         stream, win_len=win_len_s, win_frac=win_frac,
         sll_x=-slowness_max, slm_x=slowness_max, sll_y=sll_y, slm_y=slm_y, sl_s=slowness_step,
         semb_thres=-1e9, vel_thres=-1e9, frqlow=freqmin, frqhigh=freqmax,
         stime=stime, etime=etime, prewhiten=int(bool(prewhiten)), verbose=False,
         coordsys="lonlat" if geometry == "coords" else "xy", timestamp="julsec",
-        method=METHODS[method])
+        method=METHODS[method], store=store if return_maps else None)
     out = np.atleast_2d(np.asarray(out, dtype=float))
     if out.size == 0:
         raise ValueError("no complete window in the data")
@@ -136,7 +186,140 @@ def array_processing(stream, freqmin: float, freqmax: float, win_len_s: float = 
         # travelling towards larger cable distance.
         towards_far_end = np.abs(((table["backazimuth"] - 270 + 180) % 360) - 180) < 45
         table["cable_slowness"] = np.where(towards_far_end, table["slowness"], -table["slowness"])
-    return table
+    if not return_maps:
+        return table
+    n = min(len(maps), len(table))
+    nx = int((2 * slowness_max) / slowness_step + 0.5) + 1          # as ObsPy builds the grid
+    ny = int((slm_y - sll_y) / slowness_step + 0.5) + 1
+    beam_maps = BeamMaps(
+        power=np.stack(maps[:n]) if n else np.empty((0, nx, ny), np.float32),
+        slowness_x=-slowness_max + np.arange(nx) * slowness_step,
+        slowness_y=sll_y + np.arange(ny) * slowness_step,
+        times=table.index[:n], geometry=geometry, meta={})
+    return table, beam_maps
+
+
+def maps_bytes(duration_s: float, win_len_s: float, win_frac: float, slowness_max: float,
+               slowness_step: float, geometry: str) -> int:
+    """Memory for the float32 power maps of every window."""
+    n_windows = max(1, int((duration_s - win_len_s) / (win_len_s * win_frac)) + 1)
+    nx = int((2 * slowness_max) / slowness_step + 0.5) + 1
+    return n_windows * nx * (nx if geometry == "coords" else 1) * 4
+
+
+def _window_index(maps: BeamMaps, window):
+    """Index of ``window``: an int, or a time (nearest window start)."""
+    if isinstance(window, (int, np.integer)):
+        if not -len(maps.times) <= window < len(maps.times):
+            raise IndexError(f"window {window} out of range (0-{len(maps.times) - 1})")
+        return int(window) % len(maps.times)
+    t = pd.Timestamp(window)
+    if t.tzinfo is not None:
+        t = t.tz_convert("UTC").tz_localize(None)
+    return int(np.argmin(np.abs((maps.times - t).total_seconds())))
+
+
+def plot_beamforming_map(maps, window=None, filename: str | None = None,
+                         title: str | None = None, cmap: str = "viridis",
+                         velocities=(1.5, 3.0, 6.0), formats=("png", "pdf"), show: bool = True):
+    """2-D beamforming plot.
+
+    - ``"coords"`` geometry: relative power over the slowness plane, for one window or
+      averaged over all of them. The axes point towards the source (east and north
+      components of the slowness vector, reversed), so the peak lies in the direction
+      of the back azimuth; circles mark the apparent ``velocities`` (km/s) and a cross
+      the peak.
+    - ``"line"`` geometry: relative power against time and slowness along the cable
+      (positive: travelling towards larger cable distance), with the peak of each
+      window marked.
+
+    Args:
+        maps: ``BeamMaps`` from ``DASProcessor.beamform`` or the path of its ``.npz``.
+        window: For ``"coords"``: a window number or time (nearest window); None
+            averages all windows. Ignored for ``"line"``.
+        filename: Save as ``<filename>.<format>`` for each of ``formats``.
+        title: Default: the event, method, band and window.
+        cmap: Colour map.
+        velocities: Apparent velocities (km/s) drawn as circles on the slowness plane.
+        show: Call ``plt.show()``.
+
+    Returns the figure.
+    """
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    from .correlation import _save
+
+    if not isinstance(maps, BeamMaps):
+        maps = BeamMaps.load(maps)
+    if len(maps.times) == 0:
+        raise ValueError("no beamforming windows to plot")
+    meta = maps.meta
+    head = "  ".join(str(p) for p in (meta.get("event", ""),
+                                      f"{meta['method']} beamforming" if meta.get("method") else "",
+                                      meta.get("band", "")) if p)
+
+    if maps.geometry == "line":
+        power = maps.power[:, :, 0].T                     # (slowness, windows)
+        fig, ax = plt.subplots(figsize=(10, 5))
+        t = mdates.date2num(maps.times.to_pydatetime())
+        step = t[1] - t[0] if t.size > 1 else 1 / 86400
+        s = maps.slowness_x
+        ds = s[1] - s[0] if s.size > 1 else 1
+        im = ax.imshow(power, aspect="auto", origin="lower", cmap=cmap, interpolation="nearest",
+                       extent=(t[0], t[-1] + step, s[0] - ds / 2, s[-1] + ds / 2))
+        peak = s[np.argmax(power, axis=0)]
+        ax.plot(t + step / 2, peak, "w.", ms=4, label="peak")
+        ax.axhline(0, color="w", lw=0.5, alpha=0.5)
+        ax.xaxis_date()
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S"))
+        ax.set_xlabel(f"Time (UTC) from {maps.times[0]:%Y-%m-%d %H:%M:%S}")
+        ax.set_ylabel("Slowness along cable (s/km)\n+: towards far end")
+        ax.legend(loc="upper right", fontsize="small")
+        fig.colorbar(im, ax=ax, label="Relative power", pad=0.02)
+        title = head if title is None else title
+    else:
+        if window is None:
+            power = maps.power.mean(axis=0)
+            which = f"mean of {len(maps.times)} windows"
+        else:
+            i = _window_index(maps, window)
+            power = maps.power[i]
+            which = f"window {i}, {maps.times[i]:%H:%M:%S}"
+        # towards the source: reverse the slowness vector (power[ix, iy] -> image rows y)
+        sx, sy = -maps.slowness_x, -maps.slowness_y
+        fig, ax = plt.subplots(figsize=(7.5, 6.5))
+        mesh = ax.pcolormesh(sx, sy, power.T, cmap=cmap, shading="nearest")
+        smax = float(np.max(np.abs(maps.slowness_x)))
+        theta = np.linspace(0, 2 * np.pi, 361)
+        for v in velocities:
+            r = 1.0 / v
+            if r <= smax:
+                ax.plot(r * np.sin(theta), r * np.cos(theta), color="w", lw=0.6, alpha=0.7)
+                ax.text(r * np.sin(np.radians(45)), r * np.cos(np.radians(45)), f"{v:g} km/s",
+                        color="w", fontsize=8)
+        ax.axhline(0, color="w", lw=0.4, alpha=0.5)
+        ax.axvline(0, color="w", lw=0.4, alpha=0.5)
+        ix, iy = np.unravel_index(np.argmax(power), power.shape)
+        px, py = sx[ix], sy[iy]
+        slow = float(np.hypot(px, py))
+        baz = float(np.degrees(np.arctan2(px, py)) % 360)
+        ax.plot(px, py, "+", color="r", ms=14, mew=2,
+                label=f"peak: back azimuth {baz:.0f}°, {slow:.3f} s/km"
+                      + (f" ({1 / slow:.2f} km/s)" if slow > 0 else ""))
+        ax.set_aspect("equal")
+        ax.set_xlim(-smax, smax)
+        ax.set_ylim(-smax, smax)
+        ax.set_xlabel("Slowness towards source, east (s/km)")
+        ax.set_ylabel("Slowness towards source, north (s/km)")
+        ax.legend(loc="lower left", fontsize="small")
+        fig.colorbar(mesh, ax=ax, label="Relative power", shrink=0.85)
+        title = "  ".join(p for p in (head, which) if p) if title is None else title
+    if title:
+        ax.set_title(title)
+    fig.tight_layout()
+    _save(fig, filename, formats, show)
+    return fig
 
 
 def write_beamforming(path, table: pd.DataFrame) -> str:
