@@ -338,6 +338,7 @@ With `segy=True` the file is SEG-Y rev 1, `<SGY_path>/<event><suffix>.sgy`:
 - **Display:** `fmin`/`fmax` limit the frequency axis (default up to Nyquist), `log_frequency=True` makes it logarithmic, and the colours span the 2nd to 99.8th percentiles of the dB values shown unless `vmin`/`vmax` are given.
 - **Filtering:** `freqmin`/`freqmax` band-pass the record (zero phase, after detrending and tapering) before the waveform and the spectrogram are drawn.
 - **Named bands:** `band` names an entry of `exec_params["spectrogram_freq_params"]`, e.g. `{"whales": {"fmin": 10, "fmax": 40}, "all": {"fmin": 0.01, "fmax": "nyquist"}}`; its limits become the band-pass and the frequency axis unless `freqmin`/`freqmax` or `fmin`/`fmax` are given.
+- **MiniSEED input:** `stream="mseed"` uses `self.mseed_stream` (built by `dfdas_to_mseed`, possibly decimated) instead of `self.dfdas`; an ObsPy `Stream` or `Trace`, or the path of a MiniSEED file, can also be given. Without a loaded DataFrame, `self.mseed_stream` is used automatically. The trace of `channel` is found from `stats.distance` (or the numeric station code, for a file read back) and the channel spacing, the nearest one with a warning; without `channel`, the first trace. The sampling rate and start time come from the trace, and integer (scaled) data are labelled counts. The file name gets `_mseed` before `_ch<channel>`, and `self.channel_spectrogram["trace"]` holds the trace id.
 
 `plot_spectrogram` was removed in 0.4.11. `das-processor convert-sources` rewrites its process-chain steps as `plot_channel_spectrogram`, with `freq_type` renamed `band` (see [Converting an older `sources.py`](#converting-an-older-sourcespy)).
 
@@ -911,6 +912,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.13** (December 2026)
+
+- `plot_channel_spectrogram` also reads the MiniSEED stream: `stream="mseed"` (`self.mseed_stream`), an ObsPy Stream or Trace, or a MiniSEED file; the trace of the channel is found from its distance or station code.
 
 **0.4.12** (December 2026)
 

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
-    __version__ = "0.4.12"
+    __version__ = "0.4.13"
 
 from .config import init_config, init_whale_templates, load_config
 

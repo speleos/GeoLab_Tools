@@ -3,6 +3,8 @@ import glob
 import os
 import tempfile
 import unittest
+from datetime import datetime
+from types import SimpleNamespace
 
 import matplotlib
 matplotlib.use("Agg")
@@ -114,6 +116,70 @@ class Plot(unittest.TestCase):
         p.dfdas = None
         with LogCapture():
             self.assertIsNone(p.plot_channel_spectrogram(102, show=False))
+
+
+def fake_trace(data, fs, distance=None, station="", decoded=None, start=datetime(2026, 4, 12, 8, 30)):
+    """Enough of an ObsPy Trace for plot_channel_spectrogram (works without ObsPy)."""
+    stats = SimpleNamespace(sampling_rate=fs, starttime=SimpleNamespace(datetime=start), station=station)
+    if distance is not None:
+        stats.distance = distance
+    if decoded is not None:
+        stats.decoded_station = decoded
+    return SimpleNamespace(stats=stats, data=data, id=f"5V.{station}..HSF")
+
+
+class StreamInput(unittest.TestCase):
+    """plot_channel_spectrogram on a MiniSEED stream instead of dfdas."""
+    setUp, processor = Plot.setUp, Plot.processor
+
+    def stream(self, fs=50.0):
+        t = np.arange(int(60 * fs)) / fs
+        rng = np.random.default_rng(3)
+        return [fake_trace((np.sin(2 * np.pi * f * t) + 0.1 * rng.normal(size=t.size)).astype("f4"), fs,
+                           distance=ch * 10, station=f"{ch * 10:05d}")
+                for ch, f in ((100, 4.0), (101, 9.0), (102, 13.0))]
+
+    def test_mseed_stream_of_the_processor(self):
+        p = self.processor()
+        p.mseed_stream = self.stream()
+        fig = p.plot_channel_spectrogram(101, stream="mseed", segment_s=2, show=False)
+        data = p.channel_spectrogram
+        self.assertEqual((data["channel"], data["trace"]), (101, "5V.01010..HSF"))
+        self.assertEqual(data["frequencies"][np.argmax(np.mean(data["psd"], axis=1))], 9.0)
+        self.assertEqual(fig.axes[1].get_ylim(), (0.5, 25.0))           # the stream's own Nyquist
+        self.assertEqual(fig.axes[0].get_title(), "EV 1  5V.01010..HSF, channel 101 at 1.010 km")
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "FIG", "EV_1_spectrogram_mseed_ch101.png")))
+
+    def test_a_stream_or_trace_given_nearest_channel_and_fallback(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            p.plot_channel_spectrogram(102.3, stream=self.stream(), segment_s=2, show=False)
+        self.assertTrue(logs.has("Channel 102.3 is not in the stream: using the nearest, 102", "WARNING"))
+        self.assertEqual(p.channel_spectrogram["frequencies"][np.argmax(np.mean(p.channel_spectrogram["psd"], axis=1))], 13.0)
+        p.plot_channel_spectrogram(stream=self.stream()[0], segment_s=2, show=False)
+        self.assertEqual(p.channel_spectrogram["channel"], 100)
+        p.dfdas, p.mseed_stream = None, self.stream()                  # no DataFrame: the stream is used
+        p.acquisition_params = {"dx": 10.0}
+        p.plot_channel_spectrogram(101, segment_s=2, show=False)
+        self.assertEqual(p.channel_spectrogram["trace"], "5V.01010..HSF")
+
+    def test_station_codes_integer_data_and_errors(self):
+        p = self.processor()
+        p.dfdas, p.acquisition_params = None, {"dx": 10.0}
+        tr = fake_trace(np.arange(3000, dtype=np.int32) % 7, 50.0, station="ABC", decoded="01020")
+        fig = p.plot_channel_spectrogram(stream=[tr], show=False)
+        self.assertEqual(p.channel_spectrogram["channel"], 102)
+        self.assertIn("counts", fig.axes[2].get_ylabel())
+        bare = fake_trace(np.zeros(3000), 50.0, station="ABC")
+        with self.assertRaisesRegex(ValueError, "cannot tell which trace"):
+            p.plot_channel_spectrogram(5, stream=[bare], show=False)
+        p.plot_channel_spectrogram(stream=[bare], show=False)          # no channel asked: first trace
+        self.assertIsNone(p.channel_spectrogram["channel"])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "FIG", "EV_1_spectrogram_mseed_5V.ABC..HSF.png")))
+        p.mseed_stream = None
+        with LogCapture() as logs:
+            self.assertIsNone(p.plot_channel_spectrogram(stream="mseed", show=False))
+        self.assertTrue(logs.has("No MiniSEED stream", "WARNING"))
 
 
 if __name__ == "__main__":

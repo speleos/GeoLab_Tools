@@ -642,13 +642,14 @@ class PlottingMixin:
     def plot_channel_spectrogram(self, channel=None, segment_s=None, overlap=0.5, window="hann",
                                  fmin=None, fmax=None, freqmin=None, freqmax=None, band=None,
                                  log_frequency=False, vmin=None, vmax=None, cmap="viridis",
-                                 filename=None, title=None, event=None, suffix="", show=True):
+                                 filename=None, title=None, event=None, suffix="", show=True,
+                                 stream=None):
         """Spectrogram of one DAS channel, under its waveform (see
-        ``das_processor.spectrogram``), for any loaded channel.
+        ``das_processor.spectrogram``), from ``self.dfdas`` or from a MiniSEED stream.
 
         Args:
-            channel: DAS channel (the nearest loaded one, with a warning, if not loaded;
-                default: the first loaded channel).
+            channel: DAS channel (the nearest available one, with a warning, if not
+                loaded; default: the first loaded channel, or the first trace).
             segment_s: Segment length in seconds (frequency resolution 1/segment_s;
                 default: about 200 segments over the record).
             overlap, window: Segment overlap (fraction) and window.
@@ -665,18 +666,49 @@ class PlottingMixin:
             vmin, vmax: Colour limits in dB (default: 2nd and 99.8th percentiles).
             cmap: Colour map.
             filename: Output path without extension (default
-                ``<figures_path>/<event><suffix>_spectrogram_ch<channel>``); PNG and PDF.
-            title: Default: the event, channel and cable distance.
+                ``<figures_path>/<event><suffix>_spectrogram_ch<channel>``, with
+                ``_mseed`` before ``_ch`` for a stream); PNG and PDF.
+            title: Default: the event, channel and cable distance (and trace id).
             event, suffix: For the default file name and title.
             show: Call ``plt.show()``.
+            stream: Where the data comes from. None (default): ``self.dfdas``, or
+                ``self.mseed_stream`` when no DataFrame is loaded. ``"mseed"``:
+                ``self.mseed_stream`` (from ``dfdas_to_mseed``, possibly decimated).
+                An ObsPy Stream or Trace, or the path of a MiniSEED file, is used as
+                given. The trace of ``channel`` is found from ``stats.distance`` (or
+                the numeric station code) and the channel spacing.
 
-        Returns the figure, or None when no data is loaded. The frequencies, times (s)
+        Returns the figure, or None when there is no data. The frequencies, times (s)
         and PSD are kept in ``self.channel_spectrogram``.
         """
-        if self.dfdas is None:
-            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
-            return None
-        fs = 1.0 / float(self.dfdas.meta["dt"])
+        dfdas = getattr(self, "dfdas", None)
+        if stream is None and dfdas is None and getattr(self, "mseed_stream", None):
+            stream = "mseed"
+        trace_id = None
+        if stream is None:
+            if dfdas is None:
+                logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+                return None
+            fs = 1.0 / float(dfdas.meta["dt"])
+            channel = self._loaded_channel(dfdas.columns[0] if channel is None else channel)
+            x = dfdas[channel].to_numpy(dtype=np.float64)
+            start = dfdas.index[0] if isinstance(dfdas.index, pd.DatetimeIndex) else None
+        else:
+            picked = self._stream_trace(stream, channel)
+            if picked is None:
+                return None
+            tr, channel = picked
+            trace_id = tr.id
+            fs = float(tr.stats.sampling_rate)
+            x = np.asarray(tr.data, dtype=np.float64)
+            start = getattr(tr.stats, "starttime", None)
+            if start is not None:
+                start = pd.Timestamp(getattr(start, "datetime", start))
+                if start.tzinfo is not None:
+                    start = start.tz_convert("UTC").tz_localize(None)
+        if not np.isfinite(x).all():
+            raise ValueError(f"channel {channel} has NaN or inf samples")
+
         if band is not None:
             bands = self.exec_params.get("spectrogram_freq_params") or {}
             if band in bands:
@@ -690,35 +722,84 @@ class PlottingMixin:
             else:
                 logger.warning(f"Band {band!r} is not in exec_params['spectrogram_freq_params']: "
                                "no band-pass.")
-        channel = self._loaded_channel(self.dfdas.columns[0] if channel is None else channel)
-        x = self.dfdas[channel].to_numpy(dtype=np.float64)
-        if not np.isfinite(x).all():
-            raise ValueError(f"channel {channel} has NaN or inf samples")
-        meta = self.dfdas.meta
         if freqmin or freqmax:
             x = _correlation.condition(x, fs, freqmin, freqmax)
-        unit = "normalized" if meta.get("normalization") else str(meta.get("unit") or "").strip()
-        start = self.dfdas.index[0] if isinstance(self.dfdas.index, pd.DatetimeIndex) else None
+
+        meta = dfdas.meta if dfdas is not None else {}
+        if trace_id is not None and np.issubdtype(np.asarray(tr.data).dtype, np.integer):
+            unit = "counts"
+        else:
+            unit = "normalized" if meta.get("normalization") else str(meta.get("unit") or "").strip()
         event = event or self.event or "spectrogram"
         if title is None:
             try:
-                where = f" at {float(channel) * float(meta['dx']) / 1000:.3f} km"
-            except (KeyError, TypeError, ValueError):
+                dx = meta["dx"] if dfdas is not None else self.acquisition_params["dx"]
+                where = f" at {float(channel) * float(dx) / 1000:.3f} km"
+            except (AttributeError, KeyError, TypeError, ValueError):
                 where = ""
+            what = f"channel {channel}{where}" if channel is not None else ""
+            if trace_id is not None:
+                what = f"{trace_id}" + (f", {what}" if what else "")
             band = ""
             if freqmin or freqmax:
                 band = f", {freqmin or 0:g}-{freqmax:g} Hz" if freqmax else f", above {freqmin:g} Hz"
-            title = f"{event}  channel {channel}{where}{band}"
+            title = f"{event}  {what}{band}"
         if filename is None:
             folder = self.path_params.get("figures_path") or "./"
-            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_spectrogram_ch{channel}")
+            name = f"ch{channel}" if channel is not None else str(trace_id)
+            kind = "_mseed" if trace_id is not None else ""
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_spectrogram{kind}_{name}")
         fig, data = _spectrogram.plot_spectrogram(
             x, fs, start=start, segment_s=segment_s, overlap=overlap, window=window,
             fmin=fmin, fmax=fmax, log_frequency=log_frequency, vmin=vmin, vmax=vmax,
             cmap=cmap, unit=unit, title=title, filename=filename, show=show)
         self.channel_spectrogram = dict(zip(("frequencies", "times", "psd"), data), channel=channel)
-        logger.info(f"Spectrogram of channel {channel} saved to {filename}.png/.pdf")
+        if trace_id is not None:
+            self.channel_spectrogram["trace"] = trace_id
+        logger.info(f"Spectrogram of {trace_id or f'channel {channel}'} saved to {filename}.png/.pdf")
         return fig
+
+    def _trace_channel(self, tr):
+        """The DAS channel of a trace made by ``dfdas_to_mseed``: ``stats.distance`` over
+        the channel spacing, or the numeric station code over ``acquisition_params["dx"]``;
+        None when neither is available."""
+        stats = tr.stats
+        dfdas = getattr(self, "dfdas", None)
+        ap = getattr(self, "acquisition_params", None) or {}
+        distance = getattr(stats, "distance", None)
+        dx = dfdas.meta.get("dx") if dfdas is not None else ap.get("dx")
+        if distance is not None and dx:
+            return int(round(float(distance) / float(dx)))
+        code = getattr(stats, "decoded_station", None) or getattr(stats, "station", None)
+        if code is not None and str(code).isdigit() and ap.get("dx"):
+            return int(round(int(code) / float(ap["dx"])))
+        return None
+
+    def _stream_trace(self, stream, channel=None):
+        """The trace of ``channel`` in ``stream`` (see ``plot_channel_spectrogram``), with
+        its channel number: ``(trace, channel)``, or None when there is no stream."""
+        if isinstance(stream, str) and stream == "mseed":
+            stream = getattr(self, "mseed_stream", None)
+            if stream is None or len(stream) == 0:
+                logger.warning("No MiniSEED stream in self.mseed_stream. Run dfdas_to_mseed() first.")
+                return None
+        elif isinstance(stream, (str, os.PathLike)):
+            stream = read(os.fspath(stream))
+        traces = [stream] if hasattr(stream, "stats") else list(stream)
+        if not traces:
+            raise ValueError("the stream has no traces")
+        channels = [self._trace_channel(tr) for tr in traces]
+        if channel is None:
+            return traces[0], channels[0]
+        known = [(c, tr) for c, tr in zip(channels, traces) if c is not None]
+        if not known:
+            raise ValueError(f"cannot tell which trace holds channel {channel}: the traces have "
+                             "no stats.distance or numeric station code, or the channel spacing "
+                             "(acquisition_params['dx']) is unknown")
+        nearest, tr = min(known, key=lambda item: abs(item[0] - float(channel)))
+        if nearest != channel:
+            logger.warning(f"Channel {channel} is not in the stream: using the nearest, {nearest}.")
+        return tr, nearest
 
     def plot_hilbert_envelope(self, data, filename=None):
         pp= self.path_params
