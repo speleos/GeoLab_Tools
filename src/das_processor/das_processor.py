@@ -50,7 +50,7 @@ from .plotting import PlottingMixin
 from .s3 import get_data_from_S3  # noqa: F401
 from .scaling import check_int32_scaling, INT32_MAX, INT32_SCALES  # noqa: F401
 from .stationxml import station_xml_creation  # noqa: F401
-from . import coherence, correlation, nsd, su
+from . import beamforming, coherence, correlation, nsd, su
 from .whale import (
     DetectionParams, SpectrogramParams, WhaleResult, as_params, detect_baleen_whales,
     format_report, resolve_template,
@@ -413,6 +413,8 @@ class DASProcessor(PlottingMixin):
         self.external_correlation = None  # last correlate_external (ExternalCorrelation)
         self.autocorrelation = None   # last calculate_autocorrelation (DataFrame)
         self.autocorrelation_file = None
+        self.beamforming = None       # last beamform (DataFrame)
+        self.beamforming_file = None
         
         # New attributes to store parameters calculated during processing
         self.datetime_start = None
@@ -2092,6 +2094,130 @@ class DASProcessor(PlottingMixin):
             where = f", written to {self.autocorrelation_file}"
         logger.info(f"Autocorrelation of {channels.size} channels ({label}) up to "
                     f"{lags[-1]:g} s{where}")
+        return table
+
+    def beamform(self, freqmin, freqmax, win_len_s=2.0, win_frac=0.5, slowness_max=1.0,
+                 slowness_step=0.02, method="bartlett", geometry="coords", channel_range=None,
+                 channel_step=1, prewhiten=False, event=None, suffix=None, output_dir=None,
+                 write=True):
+        """Sliding-window f-k beamforming of the loaded channels with ObsPy's
+        ``array_processing`` (conventional/Bartlett or Capon); see
+        ``das_processor.beamforming`` for the method, geometries and references.
+
+        Args:
+            freqmin, freqmax: Band in Hz summed over (required).
+            win_len_s: Window length in seconds; win_frac: step as a fraction of it.
+            slowness_max: Slowness grid from -max to +max, in s/km (1 s/km = 1 km/s
+                apparent velocity); slowness_step: grid step in s/km.
+            method: ``"bartlett"`` (robust; default) or ``"capon"`` (ObsPy's Capon uses
+                one snapshot per frequency and is much less stable with many channels).
+            geometry: ``"coords"``: channel positions from the coordinates CSV
+                (``path_params["coords_path"]``/``["coords_DAS"]``), 2-D slowness, back
+                azimuth; channels missing from the CSV are left out. ``"line"``: a
+                straight cable (channel x dx), slowness along the cable only.
+            channel_range: Name in ``channel_ranges`` (default: all loaded channels);
+                channel_step: keep every n-th channel. The cost grows with channels x
+                slowness grid points x frequencies.
+            prewhiten: Prewhiten the spectra in each window.
+            event, suffix: For the file name (default: the loaded event and the
+                time-lapse window suffix).
+            output_dir: Folder instead of ``path_params["beamforming_path"]``
+                (default ``./BEAMFORMING/``).
+            write: Write ``<event><suffix>_beam_<method>_<freqmin>-<freqmax>Hz.csv``.
+
+        Returns a DataFrame indexed by window start (UTC) with ``rel_power``,
+        ``abs_power``, ``backazimuth``, ``slowness``, ``velocity`` (and
+        ``cable_slowness`` for ``"line"``), metadata in ``.attrs``; also kept in
+        ``self.beamforming``. None when no data is loaded or no channel is left.
+
+        Raises:
+            ValueError: bad band or grid, fewer than 3 channels, data shorter than a
+                window, or unknown ``channel_range``/``method``/``geometry``.
+        """
+        self.beamforming = self.beamforming_file = None
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+        if geometry not in ("coords", "line"):
+            raise ValueError("geometry must be 'coords' or 'line'")
+        channels, data, label = self._selected_data(channel_range, channel_step, "Beamforming")
+        if channels.size == 0:
+            return None
+        dt = float(self.dfdas.meta["dt"])
+        dx = float(self.dfdas.meta.get("dx") or 0)
+
+        if geometry == "coords":
+            params = {"path_params": self.path_params, "exec_params": self.exec_params}
+            positions, keep = [], []
+            for i, ch in enumerate(channels):
+                try:
+                    lat, lon, ele = get_coordinates(int(ch), params, strict=True)
+                except (OSError, KeyError, TypeError):
+                    continue
+                positions.append(dict(latitude=float(lat), longitude=float(lon),
+                                      elevation=float(ele) / 1000.0))
+                keep.append(i)
+            if len(keep) < channels.size:
+                logger.warning(f"Beamforming: {channels.size - len(keep)} of {channels.size} "
+                               "channels have no coordinates and are left out "
+                               "(geometry='line' needs none).")
+            channels, data = channels[keep], data[:, keep]
+        else:
+            if dx <= 0:
+                raise ValueError("geometry='line' needs meta['dx'] (channel spacing)")
+            positions = [dict(x=float(ch) * dx / 1000.0, y=0.0, elevation=0.0) for ch in channels]
+        if channels.size < 3:
+            raise ValueError(f"beamforming needs at least 3 channels, {channels.size} left")
+
+        n_grid = int(round(2 * slowness_max / slowness_step)) + 1
+        n_grid = n_grid * n_grid if geometry == "coords" else n_grid
+        size = beamforming.steering_bytes(channels.size, 1.0 / dt, win_len_s, freqmin, freqmax, n_grid)
+        if size > 2e9:
+            logger.warning(f"Beamforming needs about {size / 1e9:.1f} GB for the steering "
+                           "vectors: consider channel_step, a coarser slowness_step, a "
+                           "smaller slowness_max or a narrower band.")
+
+        if isinstance(self.dfdas.index, pd.DatetimeIndex):
+            start = UTCDateTime(self.dfdas.index[0].to_pydatetime(warn=False))
+        else:
+            start = UTCDateTime(self.dfdas.meta["time"])
+        stream = Stream()
+        for i, ch in enumerate(channels):
+            tr = Trace(data=np.ascontiguousarray(data[:, i]))
+            tr.stats.sampling_rate = 1.0 / dt
+            tr.stats.starttime = start
+            tr.stats.station = str(ch)[-5:]
+            tr.stats.coordinates = AttribDict(positions[i])
+            stream.append(tr)
+
+        table = beamforming.array_processing(
+            stream, freqmin, freqmax, win_len_s=win_len_s, win_frac=win_frac,
+            slowness_max=slowness_max, slowness_step=slowness_step, method=method,
+            prewhiten=prewhiten, geometry=geometry)
+        event = event or self.event or "dfdas"
+        suffix = self.filename_suffix if suffix is None else suffix
+        from . import __version__
+        table.attrs.update({
+            "event": event, "method": method, "geometry": geometry, "band": f"{freqmin:g}-{freqmax:g} Hz",
+            "channel_range": label, "channels": f"{channels.size} ({channels[0]}-{channels[-1]})",
+            "channel_step": channel_step, "win_len_s": win_len_s, "win_frac": win_frac,
+            "slowness_max": slowness_max, "slowness_step": slowness_step,
+            "prewhiten": prewhiten, "fs_hz": f"{1.0 / dt:g}", "das_processor": __version__,
+            "reference": "ObsPy array_processing (Beyreuther et al. 2010; Krischer et al. 2015)",
+        })
+        self.beamforming = table
+        where = ""
+        if write:
+            folder = output_dir or self.path_params.get("beamforming_path") or "./BEAMFORMING/"
+            name = (f"{str(event).replace(' ', '_')}{suffix}_beam_{method}_"
+                    f"{freqmin:g}-{freqmax:g}Hz.csv")
+            self.beamforming_file = beamforming.write_beamforming(os.path.join(folder, name), table)
+            where = f", written to {self.beamforming_file}"
+        best = table["rel_power"].idxmax()
+        logger.info(f"Beamforming ({method}, {geometry}, {channels.size} channels, {freqmin:g}-"
+                    f"{freqmax:g} Hz): {len(table)} windows; strongest at {best}: "
+                    f"slowness {table.loc[best, 'slowness']:.3f} s/km, back azimuth "
+                    f"{table.loc[best, 'backazimuth']:.0f} deg{where}")
         return table
 
     def _channel_range_sets(self, channel_range):

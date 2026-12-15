@@ -84,7 +84,7 @@ def package() -> SimpleNamespace:
     root = importlib.import_module(name)
     modules = {m: importlib.import_module(f"{name}.{m}")
                for m in ("das_processor", "das_io", "whale", "coords", "stationxml",
-                         "plotting", "filters", "s3", "scaling", "_log", "config", "maps", "nsd", "su", "coherence", "correlation")}
+                         "plotting", "filters", "s3", "scaling", "_log", "config", "maps", "nsd", "su", "coherence", "correlation", "beamforming")}
     _PACKAGE = SimpleNamespace(name=name, root=root, directory=directory, **modules)
     return _PACKAGE
 

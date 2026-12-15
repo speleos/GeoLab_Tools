@@ -14,6 +14,7 @@ path_params={
     "nsd_path": './NSD/',
     "coherence_path": './COHERENCE/',
     "correlation_path": './CORRELATION/',
+    "beamforming_path": './BEAMFORMING/',
     
     "experiment_path": './DAS-DATA/',
 

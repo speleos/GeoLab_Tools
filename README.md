@@ -213,6 +213,8 @@ Commonly used operations:
 | `plot_external_correlation` | `result`, `filename`, `title`, `distance` | Plots the last (or a given) `correlate_external` result |
 | `calculate_autocorrelation` | `max_lag_s`, `channel_range`, `channel_step` (1), `freqmin`, `freqmax`, `segment_s`, `write` (True) | Autocorrelation of each channel up to `max_lag_s`; see [Autocorrelation](#autocorrelation) |
 | `plot_autocorrelation` | `acf`, `filename`, `title`, `distance`, `cmap` | Plots autocorrelations against lag and cable distance |
+| `beamform` | `freqmin`, `freqmax`, `win_len_s` (2), `win_frac` (0.5), `slowness_max` (1), `slowness_step` (0.02), `method` (`"bartlett"`), `geometry` (`"coords"`), `channel_range`, `channel_step`, `prewhiten`, `write` | Sliding-window f-k beamforming with ObsPy; see [Beamforming](#beamforming) |
+| `plot_beamforming` | `table`, `filename`, `title` | Plots beamforming results against time |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
 | `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
@@ -402,6 +404,31 @@ DAS.plot_autocorrelation(acf)
 {"operation": "calculate_autocorrelation", "params": {"max_lag_s": 5, "segment_s": 60}},
 {"operation": "plot_autocorrelation", "params": {}},
 ```
+
+#### Beamforming
+
+`beamform(freqmin, freqmax, ...)` runs sliding-window frequency-wavenumber (f-k) beamforming on the loaded channels. It wraps ObsPy's [`array_processing`](https://docs.obspy.org/packages/autogen/obspy.signal.array_analysis.array_processing.html) (LGPL-3.0, already a dependency, so nothing is copied): in each window of `win_len_s` seconds (stepping by `win_frac` of it), the channels are Fourier transformed, steered over a grid of horizontal slowness vectors (from -`slowness_max` to +`slowness_max` s/km, every `slowness_step`) and summed over `freqmin`-`freqmax`. The slowness with the most power gives the apparent slowness and back azimuth of the dominant plane wave.
+
+- **Geometry:** `geometry="coords"` places the channels at their positions from the coordinates CSV (channels missing from it are left out) and searches a 2-D slowness grid: back azimuth and slowness, as for a seismic array. `geometry="line"` takes the cable as straight (channel x `dx`) and searches the slowness along it only; `cable_slowness` is signed, positive for waves travelling towards larger cable distance.
+- **Method:** `"bartlett"` (conventional beamforming; default) or `"capon"` (minimum variance). ObsPy's Capon estimates the cross-spectral matrix from the single window being processed, so it is rank one and is pseudo-inverted; with many channels its estimates are much less stable than Bartlett's, and its relative power is not between 0 and 1. Prefer Bartlett for DAS.
+- **DAS limits:** a straight cable cannot tell waves arriving from either side of it apart (the back azimuth is mirrored about the cable); bends resolve this. DAS measures strain along the cable, so waves crossing it broadside are recorded weakly, and the response depends on the wave type (van den Ende & Ampuero, 2021).
+- **Cost:** ObsPy builds a table of frequencies x grid points x channels complex numbers; above 2 GB `beamform` warns. Thin the channels (`channel_step`, `channel_range`), coarsen or shrink the slowness grid, or narrow the band.
+- **Result:** a DataFrame indexed by window start (UTC) with `rel_power` (beam power relative to the channels' power, 0-1 for Bartlett), `abs_power`, `backazimuth` (degrees), `slowness` (s/km), `velocity` (km/s) and, for `"line"`, `cable_slowness`; kept in `self.beamforming` and written to `<beamforming_path>/<event><suffix>_beam_<method>_<fmin>-<fmax>Hz.csv` (`path_params["beamforming_path"]`, default `./BEAMFORMING/`). `read_beamforming(path)` reads it back.
+
+`plot_beamforming` draws relative and absolute power, back azimuth (or slowness along the cable) and apparent velocity against time, each point coloured by its relative power, to `<figures_path>/<event><suffix>_beam.png` and `.pdf`.
+
+```python
+beams = DAS.beamform(2, 10, win_len_s=4, slowness_max=1.0, channel_range="seismic10")
+DAS.plot_beamforming()
+beams.loc[beams["rel_power"] > 0.5, ["backazimuth", "velocity"]]
+```
+
+```python
+{"operation": "beamform", "params": {"freqmin": 2, "freqmax": 10, "win_len_s": 4, "channel_step": 10}},
+{"operation": "plot_beamforming", "params": {}},
+```
+
+References: Beyreuther et al. (2010) and Krischer et al. (2015) for ObsPy; Capon (1969) for the minimum-variance method; Rost & Thomas (2002) for array methods; van den Ende & Ampuero (2021) for beamforming with DAS. See [References](#references).
 
 ## Running events
 
@@ -620,6 +647,7 @@ These do not need a processor or an event, and can be imported from `das_process
 | `compute_coherence_matrix(data, fs, ...)`, `plot_coherence_matrix(matrix, ...)`, `read_coherence(path)`, `write_coherence(...)` | Coherence matrices on any array, their files and plots (see [Coherence matrix](#coherence-matrix)) |
 | `plot_external_correlation(result, ...)`, `ExternalCorrelation` | Plot and result type of `correlate_external`; `das_processor.correlation` also has `align`, `xcorr` and `read_table` |
 | `autocorrelation(data, fs, max_lag_s, ...)`, `plot_autocorrelation(acf, ...)` | Autocorrelations of any array and their plot (see [Autocorrelation](#autocorrelation)) |
+| `plot_beamforming(table, ...)`, `read_beamforming(path)` | Beamforming plot and files; `das_processor.beamforming.array_processing(stream, ...)` beamforms any ObsPy Stream with coordinates (see [Beamforming](#beamforming)) |
 
 ## Whale call detection
 
@@ -710,6 +738,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | Coherence matrix | `path_params["coherence_path"]/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`calculate_coherence_matrix`); plot `path_params["figures_path"]/<event><suffix>_coherence.png/.pdf` |
 | External correlation | `path_params["correlation_path"]/<event><suffix>_xcorr_<trace>_ch<channel>.csv` (`correlate_external`); plot `path_params["figures_path"]/<event><suffix>_xcorr_<channel>.png/.pdf` |
 | Autocorrelation | `path_params["correlation_path"]/<event><suffix>_autocorr_<channel_range>.csv` (`calculate_autocorrelation`); plot `path_params["figures_path"]/<event><suffix>_autocorr.png/.pdf` |
+| Beamforming | `path_params["beamforming_path"]/<event><suffix>_beam_<method>_<fmin>-<fmax>Hz.csv` (`beamform`); plot `path_params["figures_path"]/<event><suffix>_beam.png/.pdf` |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
@@ -778,6 +807,7 @@ src/das_processor/
     nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
     coherence.py       coherence matrix between channels (compute, write, read, plot)
     correlation.py     correlation with an external signal, autocorrelations, their plots
+    beamforming.py     f-k beamforming (wrapper around ObsPy array_processing)
     convert.py         converts older sources.py files (das-processor convert-sources)
     stationxml.py      StationXML creation
     filters.py         decimation and anti-alias filters
@@ -803,6 +833,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.7** (December 2026)
+
+- `beamform` and `plot_beamforming`: sliding-window f-k beamforming (Bartlett or Capon) of DAS channels with ObsPy's `array_processing`, using the channel coordinates or a straight-cable geometry. New `path_params["beamforming_path"]`.
 
 **0.4.6** (December 2026)
 
@@ -846,7 +880,15 @@ Earlier versions: see the git history (`git log v0.3.0`).
 
 This project is licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)** - see the [LICENSE](LICENSE) file for details.
 
-The DAS file reading code is derived from [simpleDAS](https://github.com/ASN-Norway/simpleDAS) by ASN (GPL-3.0). The package also builds on [ObsPy](https://docs.obspy.org/), NumPy, SciPy, pandas and Matplotlib.
+The DAS file reading code is derived from [simpleDAS](https://github.com/ASN-Norway/simpleDAS) by ASN (GPL-3.0). The package also builds on [ObsPy](https://docs.obspy.org/) (LGPL-3.0; `beamform` calls its `array_processing`), NumPy, SciPy, pandas and Matplotlib.
+
+### References
+
+- Beyreuther, M., Barsch, R., Krischer, L., Megies, T., Behr, Y. & Wassermann, J. (2010). ObsPy: A Python toolbox for seismology. *Seismological Research Letters*, 81(3), 530-533.
+- Capon, J. (1969). High-resolution frequency-wavenumber spectrum analysis. *Proceedings of the IEEE*, 57(8), 1408-1418.
+- Krischer, L., Megies, T., Barsch, R., Beyreuther, M., Lecocq, T., Caudron, C. & Wassermann, J. (2015). ObsPy: a bridge for seismology into the scientific Python ecosystem. *Computational Science & Discovery*, 8, 014003.
+- Rost, S. & Thomas, C. (2002). Array seismology: methods and applications. *Reviews of Geophysics*, 40(3), 1008.
+- van den Ende, M. P. A. & Ampuero, J.-P. (2021). Evaluating seismic beamforming capabilities of distributed acoustic sensing arrays. *Solid Earth*, 12, 915-934.
 
 ## Funding
 This development was supported by the European Commission under the Horizon Europe programme, through the project SUBMERSE (https://submerse.eu/) (Grant Agreement No. 101095055), funded within the HORIZON-INFRA-2022-TECH-01 call.

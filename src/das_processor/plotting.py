@@ -32,6 +32,7 @@ from obspy.taup import TauPyModel
 # --- Local -------------------------------------------------------------------
 from .coords import get_earthquake, get_travel_times
 from .maps import plot_event_map
+from . import beamforming as _beamforming
 from . import coherence as _coherence
 from . import correlation as _correlation
 from . import nsd as _nsd
@@ -457,6 +458,34 @@ class PlottingMixin:
         fig = _correlation.plot_autocorrelation(acf, filename=filename, title=title,
                                                 distance=distance, cmap=cmap, show=show)
         logger.info(f"Autocorrelation plot saved to {filename}.png/.pdf")
+        return fig
+
+    def plot_beamforming(self, table=None, filename=None, title=None, event=None, suffix="",
+                         show=True):
+        """Plot beamforming results (from ``beamform``) against time: relative and
+        absolute power, back azimuth (or slowness along the cable) and apparent velocity.
+
+        Args:
+            table: The DataFrame ``beamform`` returns, or the path of its file
+                (default: the last ``beamform``).
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_beam``); PNG and PDF are written.
+            title: Default: the event, method and band.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there is nothing to plot.
+        """
+        table = self.beamforming if table is None else table
+        if table is None:
+            logger.warning("No beamforming result to plot: run beamform().")
+            return None
+        if filename is None:
+            event = event or self.event or "beam"
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_beam")
+        fig = _beamforming.plot_beamforming(table, filename=filename, title=title, show=show)
+        logger.info(f"Beamforming plot saved to {filename}.png/.pdf")
         return fig
 
     def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r'):
