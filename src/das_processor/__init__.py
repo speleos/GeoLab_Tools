@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
-    __version__ = "0.4.2"
+    __version__ = "0.4.3"
 
 from .config import init_config, init_whale_templates, load_config
 
@@ -62,6 +62,7 @@ _EXPORTS = {
         "clear_coords_cache",
     ),
     ".maps": ("plot_event_map",),
+    ".nsd": ("compute_nsd", "plot_nsd", "read_nsd", "write_nsd"),
     ".convert": ("convert_sources",),
     ".stationxml": ("station_xml_creation",),
     ".filters": ("get_cheby2_coeffs", "zerophase_chebyshev_lowpass_filter"),
@@ -112,6 +113,7 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
     from .convert import convert_sources
     from .filters import get_cheby2_coeffs, zerophase_chebyshev_lowpass_filter
     from .maps import plot_event_map
+    from .nsd import compute_nsd, plot_nsd, read_nsd, write_nsd
     from .s3 import get_data_from_S3
     from .stationxml import station_xml_creation
     from .whale import DetectionParams, SpectrogramParams, WhaleResult, detect_baleen_whales

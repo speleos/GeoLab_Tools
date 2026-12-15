@@ -205,6 +205,8 @@ Commonly used operations:
 |---|---|---|
 | `decimate_dfdas` | `factors` (list, e.g. `[2]` or `[5, 2]`) | Anti-aliased decimation of `dfdas`. Without `factors`, uses `freq_params["decimation_factor"]` |
 | `normalize_traces` | `normalization_strategy` (`"rms"`, default, or `"std"`) | Divides every channel by its own RMS or standard deviation (NaNs ignored); all-zero or all-NaN channels are left unchanged. The data become dimensionless, so export float, not int32, MiniSEED afterwards |
+| `calculate_nsd` | `channel_range`, `segment_s` (10), `overlap` (0.5), `window` (`"hann"`), `percentiles` (`[10, 90]`), `output_dir`, `write` (True) | Noise spectral density per channel set, one file per set; returns the files (the tables with `write=False`); see [Noise spectral density](#noise-spectral-density) |
+| `plot_nsd` | `nsd`, `labels`, `statistic`, `band`, `filename`, `title`, `xlim`, `ylim` | Plots NSD files or tables in one figure, one colour each; without `nsd`, the last `calculate_nsd` |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
 | `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
@@ -296,6 +298,41 @@ With `segy=True` the file is SEG-Y rev 1, `<SGY_path>/<event><suffix>.sgy`:
 {"operation": "decimate_dfdas", "params": {"factors": [5]}},
 {"operation": "dfdas_to_su", "params": {}},          # SGY/<event>.su
 {"operation": "dfdas_to_su", "params": {"segy": True}},   # SGY/<event>.sgy
+```
+
+#### Noise spectral density
+
+`calculate_nsd` computes the noise spectral density (NSD) of every loaded channel: the square root of its power spectral density (Welch's method, `segment_s`-long segments, frequency resolution 1/`segment_s`), in data units/sqrt(Hz).
+
+The channels are split into sets by a `channel_ranges` entry of `defaults.py`, given as `channel_range` (default: the event's `channel_ranges`). Each `channel_min`/`channel_max`/`channel_step` triplet is one set: the loaded channels between its min and max, thinned to its step when the data are denser. For example, with
+
+```python
+"spectrogram": {"channel_min":  [200, 1200, 2200],
+                "channel_max":  [305, 1205, 2205],
+                "channel_step": [10,  1,    1   ]},
+```
+
+`calculate_nsd(channel_range="spectrogram")` writes three files. Each file is `<nsd_path>/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv` (`path_params["nsd_path"]`, default `./NSD/`; `output_dir` overrides it). It holds, at each frequency, the `median` and `mean` NSD (the mean is the square root of the mean PSD) and the two `percentiles` across the channels of the set. Comment lines at the top (`#`) record the label, event, channels, start, sampling, segment length and units. Channels with NaN samples are left out, with a warning. `read_nsd(path)` returns the table and the metadata.
+
+`calculate_nsd` returns the list of files it wrote. The tables themselves are kept in `self.nsd_tables`, with the metadata in each DataFrame's `attrs`. With `write=False` no files are written and it returns the tables instead.
+
+`plot_nsd` draws any number of NSDs in one log-log figure, one colour each, with the percentiles shaded (`band=False` turns them off). Its first argument, `nsd`, takes what `calculate_nsd` returns (files or tables), or any mix of file names, glob patterns, DataFrames and (DataFrame, metadata) pairs, so different channel ranges, events or time windows can share a plot. Without it, `plot_nsd` plots the sets of the last `calculate_nsd`. The figure goes to `<figures_path>/<event><suffix>_NSD.png` and `.pdf`. The module function `das_processor.plot_nsd(files, ...)` does the same without a processor.
+
+```python
+{"operation": "calculate_nsd", "params": {"channel_range": "spectrogram", "segment_s": 20}},
+{"operation": "plot_nsd", "params": {}},              # the sets just calculated
+```
+
+```python
+files = DAS.calculate_nsd(channel_range="spectrogram")
+DAS.plot_nsd(files)
+
+tables = DAS.calculate_nsd(channel_range="land", write=False)   # no files
+DAS.plot_nsd(files + tables)                                     # both ranges in one figure
+
+from das_processor import plot_nsd
+plot_nsd(["NSD/EV1_NSD_spectrogram_*.csv", "NSD/EV2_NSD_land_0-800.csv"],
+         filename="FIGURES/NSD_comparison", ylim=(1e-12, 1e-8))
 ```
 
 ## Running events
@@ -511,6 +548,7 @@ These do not need a processor or an event, and can be imported from `das_process
 | `detect_baleen_whales(stream, ...)` | Baleen whale call detector on an ObsPy `Stream` (see [Whale call detection](#whale-call-detection)) |
 | `get_coordinates(channel, global_params)`, `get_azimuth_dip(...)`, `clear_coords_cache()` | Channel coordinates from the coordinates CSV (read once and cached; edits to the file are noticed) |
 | `station_xml_creation(stream, global_params)` | Write a StationXML file for a `Stream` |
+| `plot_nsd(files, ...)`, `read_nsd(path)`, `compute_nsd(data, fs, ...)`, `write_nsd(...)` | Noise spectral density files and plots (see [Noise spectral density](#noise-spectral-density)) |
 
 ## Whale call detection
 
@@ -597,6 +635,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | MiniSEED | `path_params["MSEED_path"]`, or the event's `mseed_output_path` |
 | Seismic Unix | `path_params["SGY_path"]/<event><suffix>.su` (`dfdas_to_su`) |
 | SEG-Y | `path_params["SGY_path"]/<event><suffix>.sgy` (`dfdas_to_su` with `segy=True`) |
+| Noise spectral density | `path_params["nsd_path"]/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv` (`calculate_nsd`); plot `path_params["figures_path"]/<event><suffix>_NSD.png/.pdf` (`plot_nsd`) |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
@@ -662,6 +701,7 @@ src/das_processor/
                        earthquake parameters of an event (get_earthquake)
     maps.py            event location map (cartopy)
     su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
+    nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
     convert.py         converts older sources.py files (das-processor convert-sources)
     stationxml.py      StationXML creation
     filters.py         decimation and anti-alias filters
@@ -687,6 +727,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.3** (December 2026)
+
+- `calculate_nsd`: noise spectral density per channel set of a `channel_ranges` entry, one CSV file per set; `plot_nsd`: several NSD files in one figure, one colour each. New `path_params["nsd_path"]`.
 
 **0.4.2** (December 2026)
 

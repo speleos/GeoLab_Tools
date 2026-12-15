@@ -50,7 +50,7 @@ from .plotting import PlottingMixin
 from .s3 import get_data_from_S3  # noqa: F401
 from .scaling import check_int32_scaling, INT32_MAX, INT32_SCALES  # noqa: F401
 from .stationxml import station_xml_creation  # noqa: F401
-from . import su
+from . import nsd, su
 from .whale import (
     DetectionParams, SpectrogramParams, WhaleResult, as_params, detect_baleen_whales,
     format_report, resolve_template,
@@ -406,6 +406,8 @@ class DASProcessor(PlottingMixin):
         self.last_chan = 0
         self.event= None
         self.filename_suffix = ""
+        self.nsd_files = []          # files written by the last calculate_nsd
+        self.nsd_tables = []         # and its tables (metadata in DataFrame.attrs)
         
         # New attributes to store parameters calculated during processing
         self.datetime_start = None
@@ -1664,6 +1666,125 @@ class DASProcessor(PlottingMixin):
 
         self.mseed_reduced_velocity = st  # Store the reduced velocity stream in the class for later use
         return st
+
+    def calculate_nsd(self, channel_range=None, event=None, suffix=None, segment_s=10.0,
+                      overlap=0.5, window="hann", percentiles=(10, 90), output_dir=None,
+                      write=True):
+        """Noise spectral density as a function of frequency, one file per channel set.
+
+        ``channel_range`` names an entry of ``channel_ranges`` in defaults.py; each of
+        its (``channel_min``, ``channel_max``, ``channel_step``) triplets is a separate
+        set. A set holds the loaded channels between its min and max (the same channel
+        numbering as ``calculate_channels``), thinned to its step when the data are
+        denser.
+
+        For each set the NSD (square root of the Welch PSD, in data units/sqrt(Hz)) of
+        every channel is computed, and the median, the mean (square root of the mean
+        PSD) and the ``percentiles`` across the channels are written to
+        ``<nsd_path>/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv``
+        (``path_params["nsd_path"]``, default ``./NSD/``). The tables, with their
+        metadata in ``DataFrame.attrs``, are kept in ``self.nsd_tables``. Plot either
+        with ``plot_nsd``: ``self.plot_nsd(self.calculate_nsd(...))``, or
+        ``self.plot_nsd()`` for the last calculation.
+
+        Args:
+            channel_range: Name in ``channel_ranges`` (default: the event's
+                ``channel_ranges``).
+            event: Event name for the file names (default: the loaded event).
+            suffix: Appended to the event in the file names (default: the time-lapse
+                window suffix).
+            segment_s: Welch segment length in seconds (frequency resolution
+                1/segment_s); cut to the data length when longer.
+            overlap: Segment overlap, fraction in [0, 1).
+            window: Segment window (a ``scipy.signal.get_window`` name).
+            percentiles: Lower and upper percentiles across the channels of a set.
+            output_dir: Folder for the files instead of ``nsd_path``.
+            write: Write the files. With False nothing is written and the tables are
+                returned instead.
+
+        Returns the list of files written (also kept in ``self.nsd_files``), or with
+        ``write=False`` the list of tables; empty when no data is loaded or no set has
+        channels.
+
+        Raises:
+            ValueError: unknown ``channel_range``, or columns that are not channel numbers.
+        """
+        self.nsd_files, self.nsd_tables = [], []
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return []
+        channel_range = channel_range or self.event_info.get("channel_ranges")
+        if channel_range not in self.channel_ranges:
+            raise ValueError(f"channel_range {channel_range!r} is not in channel_ranges "
+                             f"(defaults.py): {sorted(self.channel_ranges)}")
+        event = event or self.event or "dfdas"
+        suffix = self.filename_suffix if suffix is None else suffix
+        folder = output_dir or self.path_params.get("nsd_path") or "./NSD/"
+
+        meta = self.dfdas.meta
+        fs = 1.0 / float(meta["dt"])
+        unit = "normalized" if meta.get("normalization") else str(meta.get("unit") or "").strip()
+        nsd_unit = f"{unit}/sqrt(Hz)" if unit else "1/sqrt(Hz)"
+        start = self.dfdas.index[0] if len(self.dfdas.index) else ""
+        duration = self.dfdas.shape[0] / fs
+        if segment_s * fs > self.dfdas.shape[0]:
+            logger.warning(f"segment_s = {segment_s} s is longer than the data ({duration:g} s): "
+                           "one segment of the whole window is used.")
+        nperseg = max(2, min(int(round(segment_s * fs)), self.dfdas.shape[0]))
+        from . import __version__
+
+        for mn, mx, step, channels in self._channel_range_sets(channel_range):
+            label = f"{channel_range} {mn}-{mx}"
+            if channels.size == 0:
+                logger.warning(f"NSD {label}: no loaded channels in this range, skipped.")
+                continue
+            data = self.dfdas[channels].to_numpy(dtype=np.float64)
+            finite = np.isfinite(data).all(axis=0)
+            if not finite.all():
+                logger.warning(f"NSD {label}: {np.sum(~finite)} channels with NaN or inf "
+                               f"samples left out (e.g. {channels[~finite][0]}).")
+                data, channels = data[:, finite], channels[finite]
+                if channels.size == 0:
+                    continue
+            table = nsd.compute_nsd(data, fs, segment_s=segment_s, overlap=overlap,
+                                    window=window, percentiles=percentiles)
+            info = {
+                "label": label, "event": event, "channel_range": channel_range,
+                "channel_min": mn, "channel_max": mx, "channel_step": step,
+                "channels": f"{channels.size} ({channels[0]}-{channels[-1]})",
+                "start": start, "duration_s": f"{duration:g}", "fs_hz": f"{fs:g}",
+                "segment_s": f"{nperseg / fs:g}", "frequency_resolution_hz": f"{fs / nperseg:g}",
+                "overlap": overlap, "window": window,
+                "percentiles": " ".join(f"{p:g}" for p in percentiles),
+                "unit": unit, "nsd_unit": nsd_unit, "das_processor": __version__,
+            }
+            name = f"{str(event).replace(' ', '_')}{suffix}_NSD_{str(channel_range).replace(' ', '_')}_{mn}-{mx}.csv"
+            table.attrs.update(info)
+            self.nsd_tables.append(table)
+            where = ""
+            if write:
+                path = nsd.write_nsd(os.path.join(folder, name), table)
+                self.nsd_files.append(path)
+                where = f", written to {path}"
+            logger.info(f"NSD {label}: {channels.size} channels, {len(table)} frequencies "
+                        f"up to {table.index[-1]:g} Hz{where}")
+        return list(self.nsd_files) if write else list(self.nsd_tables)
+
+    def _channel_range_sets(self, channel_range):
+        """(min, max, step, loaded channels) for each triplet of a channel range."""
+        ranges = self.channel_ranges[channel_range]
+        columns = np.asarray(self.dfdas.columns)
+        if not np.issubdtype(columns.dtype, np.number):
+            raise ValueError("dfdas columns are not channel numbers (sensor labels?)")
+        roi = int(self.roi_step or 1)
+        for mn, mx, step in zip(ranges.get("channel_min", []), ranges.get("channel_max", []),
+                                ranges.get("channel_step", [])):
+            inside = np.sort(columns[(columns >= mn * roi) & (columns < (mx + 1) * roi)])
+            if inside.size > 1:
+                spacing = float(np.median(np.diff(inside)))
+                thin = max(1, int(round(step * roi / spacing))) if spacing > 0 else 1
+                inside = inside[::thin]
+            yield mn, mx, step, inside
 
     NORMALIZATION_STRATEGIES = ("rms", "std")
 

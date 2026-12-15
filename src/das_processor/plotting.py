@@ -32,6 +32,7 @@ from obspy.taup import TauPyModel
 # --- Local -------------------------------------------------------------------
 from .coords import get_earthquake, get_travel_times
 from .maps import plot_event_map
+from . import nsd as _nsd
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +329,42 @@ class PlottingMixin:
 
         plt.tight_layout()
         plt.show()
+
+    def plot_nsd(self, nsd=None, labels=None, statistic="median", band=True, filename=None,
+                 title=None, xlim=None, ylim=None, event=None, suffix="", show=True):
+        """Plot NSDs (from ``calculate_nsd``) in one figure, one colour each, so several
+        channel ranges, events or time windows can be compared.
+
+        Args:
+            nsd: The list ``calculate_nsd`` returns (files, or tables with
+                ``write=False``), or any mix of NSD file names, glob patterns (e.g.
+                ``"NSD/EV_NSD_*.csv"``) and DataFrames. Default: the sets of the last
+                ``calculate_nsd``.
+            labels: Legend labels, one per file (default: each file's label, e.g.
+                ``spectrogram 1200-1205``).
+            statistic: ``"median"`` (default) or ``"mean"`` line.
+            band: Shade the percentile range across channels.
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_NSD``); PNG and PDF are written.
+            title, xlim, ylim: Title (default: the event) and axis limits.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there are no files.
+        """
+        if nsd is None or (isinstance(nsd, list) and not nsd):
+            nsd = self.nsd_files or self.nsd_tables
+        if not _nsd.nsd_items(nsd):
+            logger.warning("No NSD to plot: run calculate_nsd() or give files or tables.")
+            return None
+        if filename is None:
+            event = event or self.event or "NSD"
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_NSD")
+        fig = _nsd.plot_nsd(nsd, labels=labels, statistic=statistic, band=band,
+                            filename=filename, title=title, xlim=xlim, ylim=ylim, show=show)
+        logger.info(f"NSD plot saved to {filename}.png/.pdf")
+        return fig
 
     def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r'):
         """
