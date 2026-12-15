@@ -206,6 +206,7 @@ Commonly used operations:
 | `decimate_dfdas` | `factors` (list, e.g. `[2]` or `[5, 2]`) | Anti-aliased decimation of `dfdas`. Without `factors`, uses `freq_params["decimation_factor"]` |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
+| `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
 | `save_dfdas_file` | `params` | Saves `dfdas` to HDF5 |
 | `extract_channel_subset` | `offset_range_key` | Keeps the channels of a named entry in `offset_ranges` |
 | `fk_filter` | `vmin`, `vmax`, `sigma`, `taper`, `dtype` | Apparent-velocity (frequency-wavenumber) pass filter on `dfdas`, in place |
@@ -260,6 +261,40 @@ The first map downloads the Natural Earth coastlines, so it needs internet acces
 from das_processor import plot_event_map
 plot_event_map("FIGURES/EQ_map", {"latitude": 31.51, "longitude": -16.21, "depth": 10, "magnitude": 2.7},
                stations={"FIMU": (32.299, -16.627)}, grid_path="/data/GEBCO_2023_sub_ice_topo.nc")
+```
+
+#### Seismic Unix and SEG-Y output
+
+`dfdas_to_su` writes the loaded `dfdas` as a Seismic Unix (SU) file, one trace per channel, to `<SGY_path>/<event><suffix>.su` (or `filename`). For a `time_lapse` event every window gets its own file. The data are float32, little-endian by default (`byte_order=">"` for big-endian); xzplot and ObsPy detect the byte order.
+
+| Header words | Contents |
+|---|---|
+| `offset` | distance along the cable: channel x `dx`, in whole metres |
+| `f2`, `d2` | first cable distance and channel spacing, in metres (used by `suximage`, `suxwigb`...). `d2` is 0 when the channels are not evenly spaced |
+| `tracf`, `cdp` | DAS channel number |
+| `tracl`, `tracr` | 1, 2, ... n; `ntr` = n |
+| `fldr`, `ep` | the `fldr` argument (default 1) |
+| `ns`, `dt`, `d1` | samples per trace, sample interval in microseconds and in seconds |
+| `year`, `day`, `hour`, `minute`, `sec`, `timbas` | start of the window (UTC, `timbas` = 4), to the whole second |
+| `delrt`, `f1` | the milliseconds of the start time (in ms and in s), as `sac2su` does |
+| `gx`, `gy`, `gelev` | channel longitude and latitude in 0.01 arc seconds (`counit` = 2, `scalco` = -100) and elevation in metres (`scalel` = 1), from the coordinates CSV (`coords_path`/`coords_DAS`). 0 for channels not in the file |
+| `sx`, `sy`, `sdepth` | for an earthquake: epicentre (0.01 arc seconds) and depth in metres |
+| `trid`, `duse` | 1 (seismic data, production) |
+
+`ns` and `dt` are 16-bit words: a trace holds at most 65535 samples (cut a shorter window, decimate, or use a `time_lapse` event), and a sample interval above 65.535 ms is written as `dt` = 0 with the value in `d1`.
+
+With `segy=True` the file is SEG-Y rev 1, `<SGY_path>/<event><suffix>.sgy`:
+
+- a 3200-byte EBCDIC textual header with the event, start time, channels, cable distance, sampling and the meaning of the header words (and the earthquake, if any);
+- a 400-byte binary header: sample interval, samples per trace, data format 5 (32-bit IEEE float), metres, revision 1, fixed-length traces;
+- the traces, big-endian, with the same header words as the SU file except the SU-only ones (`d1`, `f1`, `d2`, `f2`, `ntr`), which are 0 because SEG-Y uses those bytes for other words. The cable distance is in `offset`.
+
+`das_processor.su` has `write_su`, `read_su`, `write_segy` and `read_segy` for other uses.
+
+```python
+{"operation": "decimate_dfdas", "params": {"factors": [5]}},
+{"operation": "dfdas_to_su", "params": {}},          # SGY/<event>.su
+{"operation": "dfdas_to_su", "params": {"segy": True}},   # SGY/<event>.sgy
 ```
 
 ## Running events
@@ -559,6 +594,8 @@ For another species or sampling rate, pass your own file with `template="my_temp
 |---|---|
 | Cut event window (cache) | `<events_path>/<event>.hdf5`, or `<events_path>/<event>_<YYYYmmdd_HHMM>.hdf5` for each `time_lapse` window, written when `save_DFDAS` is `True`. On later runs this file is loaded instead of the raw data. To force a reload from raw data, call `DAS.load_event_data(event, replace_DAS=True)` |
 | MiniSEED | `path_params["MSEED_path"]`, or the event's `mseed_output_path` |
+| Seismic Unix | `path_params["SGY_path"]/<event><suffix>.su` (`dfdas_to_su`) |
+| SEG-Y | `path_params["SGY_path"]/<event><suffix>.sgy` (`dfdas_to_su` with `segy=True`) |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
@@ -623,6 +660,7 @@ src/das_processor/
     coords.py          channel coordinates (cached CSV), geometry, station names, travel times,
                        earthquake parameters of an event (get_earthquake)
     maps.py            event location map (cartopy)
+    su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
     convert.py         converts older sources.py files (das-processor convert-sources)
     stationxml.py      StationXML creation
     filters.py         decimation and anti-alias filters
@@ -648,6 +686,11 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.1** (December 2026)
+
+- `dfdas_to_su`: Seismic Unix output with the cable distance (`offset`, `f2`, `d2`), channel numbers, start time, receiver coordinates and, for earthquakes, the source in the trace headers.
+- `dfdas_to_su(segy=True)`: the same as SEG-Y rev 1, with a textual header describing the record.
 
 **0.4.0** (December 2026)
 

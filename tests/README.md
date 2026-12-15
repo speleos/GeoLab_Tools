@@ -1,6 +1,6 @@
 # Tests
 
-350 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+364 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
 `src/`, so they are not installed with the package (they are included in the source
 distribution).
 
@@ -30,6 +30,7 @@ are simply not used by the tests (see below).
 | `test_convert_sources.py` | 19 | converting an older `sources.py`: fields moved into `earthquake`, comments and layout kept, warnings, files, backups and the `convert-sources` command |
 | `test_maps.py` | 16 | event map: extent, reading netCDF-3 and netCDF4 grids (subset, decimation, 0-360 longitudes, fill values), colours; the drawing itself when cartopy is installed |
 | `test_mseed.py` | 17 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes |
+| `test_su.py` | 15 | Seismic Unix and SEG-Y: header byte offsets (SU's `segy.h`, SEG-Y rev 1 binary header), both SU byte orders, the SEG-Y file layout, limits, and every header word `dfdas_to_su` sets |
 | `test_stationxml.py` | 15 | response stages, shared objects, decimation stages, error cases |
 | `test_api.py` | 15 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on, and source-level checks that every `self.<name>` is defined and every call matches its definition |
 | `test_config.py` | 14 | `das-processor init`, template loading (and that the template events validate), whale templates, what the wheel will contain |

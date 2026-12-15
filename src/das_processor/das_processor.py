@@ -49,6 +49,7 @@ from .plotting import PlottingMixin
 from .s3 import get_data_from_S3  # noqa: F401
 from .scaling import check_int32_scaling, INT32_MAX, INT32_SCALES  # noqa: F401
 from .stationxml import station_xml_creation  # noqa: F401
+from . import su
 from .whale import (
     DetectionParams, SpectrogramParams, WhaleResult, as_params, detect_baleen_whales,
     format_report, resolve_template,
@@ -1208,6 +1209,175 @@ class DASProcessor(PlottingMixin):
         # index=True includes the timestamps from the 't' axis created in decimation
         self.dfdas.to_csv(full_path, index=True, header=True)
 
+
+    def dfdas_to_su(self, event=None, filename=None, suffix=None, byte_order=None, fldr=1,
+                    coordinates=True, segy=False):
+        """Write ``self.dfdas`` as a Seismic Unix (SU) file, or with ``segy=True`` as a
+        SEG-Y rev 1 file, one trace per channel.
+
+        Header words set for each trace:
+
+        - cable distance: ``offset`` = channel x ``dx`` in metres (rounded to whole
+          metres), and the SU plotting words ``f2`` = first distance and ``d2`` =
+          channel spacing in metres (``d2`` is 0 when the channels are not evenly
+          spaced);
+        - ``tracl``/``tracr`` = 1..n, ``tracf`` and ``cdp`` = DAS channel number,
+          ``fldr``/``ep`` = ``fldr``, ``trid`` = 1, ``ntr`` = number of traces;
+        - time: ``ns``, ``dt`` (microseconds) and ``d1`` (seconds); the start time in
+          ``year``/``day``/``hour``/``minute``/``sec`` (UTC, ``timbas`` = 4), with the
+          milliseconds in ``delrt`` and ``f1`` (seconds), as sac2su does;
+        - receiver position from the coordinates CSV (``path_params["coords_path"]``/
+          ``["coords_DAS"]``; ``exec_params["degrade_coordinates"]`` applies): ``gx`` =
+          longitude, ``gy`` = latitude in 0.01 arc seconds (``counit`` = 2,
+          ``scalco`` = -100) and ``gelev`` in metres (``scalel`` = 1);
+        - for an earthquake, the epicentre in ``sx``/``sy`` and the depth in ``sdepth``
+          (metres).
+
+        A SEG-Y file has the same trace header words except the SU-only ones (``d1``,
+        ``f1``, ``d2``, ``f2``, ``ntr``), whose bytes mean other things in SEG-Y. It adds
+        a textual header describing the record and the header words, and a binary header
+        (sample interval, samples per trace, IEEE float samples, metres). SEG-Y is
+        big-endian.
+
+        Args:
+            event: Event name for the file name (default: the loaded event).
+            filename: Output path. Default ``<SGY_path>/<event><suffix>.su``.
+            suffix: Appended to the default name (default: the time-lapse window suffix).
+            byte_order: SU only: ``"<"`` little-endian (default, as SU on Linux) or
+                ``">"`` big-endian. SEG-Y is always big-endian.
+            fldr: Field record number written to ``fldr`` and ``ep``.
+            coordinates: Look up the receiver coordinates. When the CSV is missing or a
+                channel is not in it, the coordinates are left at 0 (with a warning).
+            segy: Write SEG-Y instead of SU. Default file name ``<event><suffix>.sgy``.
+
+        Returns the path written, or None when no data is loaded.
+
+        Raises:
+            ValueError: more than 65535 samples per trace (``ns`` is 16 bits): cut
+                a shorter window, decimate, or use a time_lapse event; or a
+                little-endian SEG-Y.
+        """
+        if segy and byte_order not in (None, ">"):
+            raise ValueError("SEG-Y rev 1 is big-endian: leave byte_order out or use '>'")
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+
+        event = event or self.event or "dfdas"
+        suffix = self.filename_suffix if suffix is None else suffix
+        meta = self.dfdas.meta
+        dt = float(meta["dt"])
+        channels = np.asarray(self.dfdas.columns).astype(int)
+        distance = channels * float(meta["dx"])            # metres along the cable
+        n = channels.size
+
+        start = UTCDateTime(meta["time"]).datetime
+        msec = start.microsecond // 1000
+        dt_us = int(round(dt * 1e6))
+        if dt_us > su.MAX_DT_US:
+            logger.warning(f"Sample interval {dt} s does not fit the dt header word "
+                           f"(max {su.MAX_DT_US} us): dt is set to 0"
+                           + ("." if segy else ", d1 holds the interval."))
+            dt_us = 0
+
+        steps = np.diff(distance)
+        d2 = float(steps[0]) if n > 1 and np.allclose(steps, steps[0]) else 0.0
+
+        headers = dict(
+            tracl=np.arange(1, n + 1), tracr=np.arange(1, n + 1), fldr=fldr, ep=fldr,
+            tracf=channels, cdp=channels, cdpt=1, trid=1, duse=1,
+            offset=np.rint(distance).astype(np.int64),
+            scalel=1, scalco=-100, counit=2,
+            dt=dt_us, d1=dt, delrt=msec, f1=msec / 1000.0,
+            d2=d2, f2=float(distance[0]) if n else 0.0, ntr=n,
+            year=start.year, day=start.timetuple().tm_yday, hour=start.hour,
+            minute=start.minute, sec=start.second, timbas=4,
+        )
+
+        if coordinates:
+            headers.update(self._su_receiver_coordinates(channels))
+
+        earthquake = get_earthquake(self.event_info) or get_earthquake(self.sources.get(event))
+        if earthquake:
+            headers.update(sx=int(round(float(earthquake["longitude"]) * 360000)),
+                           sy=int(round(float(earthquake["latitude"]) * 360000)),
+                           sdepth=int(round(float(earthquake["depth"]) * 1000)))
+
+        if filename is None:
+            folder = self.path_params.get("SGY_path") or "."
+            extension = ".sgy" if segy else ".su"
+            filename = os.path.join(folder, f'{str(event).replace(" ", "_")}{suffix}{extension}')
+        if segy:
+            text = self._segy_text(event, start, channels, distance, d2, dt, earthquake)
+            path = su.write_segy(filename, self.dfdas.to_numpy(), headers, text=text, dt_us=dt_us)
+        else:
+            path = su.write_su(filename, self.dfdas.to_numpy(), headers,
+                               byte_order=byte_order or "<")
+        logger.info(f"{'SEG-Y' if segy else 'SU'} file written to {path}: {n} traces of {self.dfdas.shape[0]} samples, "
+                    f"cable distance {distance[0]:.0f}-{distance[-1]:.0f} m"
+                    + (f" every {d2:g} m" if d2 else ""))
+        return path
+
+    def _segy_text(self, event, start, channels, distance, d2, dt, earthquake):
+        """Lines of the SEG-Y textual header describing the record and header words."""
+        from . import __version__
+        n = channels.size
+        lines = [
+            f"DAS RECORD WRITTEN BY DAS-PROCESSOR {__version__}",
+            f"EVENT: {event}",
+            f"START TIME (UTC): {start.isoformat()}",
+            f"TRACES: {n}, ONE PER DAS CHANNEL"
+            + (f" ({channels[0]}-{channels[-1]})" if n else ""),
+            f"CHANNEL SPACING DX: {float(self.dfdas.meta['dx']):g} M",
+        ]
+        if n:
+            lines.append(f"CABLE DISTANCE: {distance[0]:.1f}-{distance[-1]:.1f} M"
+                         + (f" EVERY {d2:g} M" if d2 else ""))
+        lines += [
+            f"SAMPLES PER TRACE: {self.dfdas.shape[0]}, SAMPLE INTERVAL: {dt:g} S",
+            "SAMPLES: 32-BIT IEEE FLOAT (FORMAT 5), VALUES AS IN DFDAS",
+            "",
+            "TRACE HEADER WORDS:",
+            "TRACF, CDP = DAS CHANNEL NUMBER (BYTES 13, 21)",
+            "OFFSET = CABLE DISTANCE IN M, ROUNDED (BYTE 37)",
+            "GX, GY = RECEIVER LON, LAT IN 0.01 ARC SEC (SCALCO -100, COUNIT 2)",
+            "GELEV = RECEIVER ELEVATION IN M (SCALEL 1)",
+            "YEAR, DAY, HOUR, MINUTE, SEC = START TIME, UTC (TIMBAS 4)",
+            "DELRT = MILLISECONDS OF THE START TIME",
+        ]
+        if earthquake:
+            lines += [
+                "SX, SY = EPICENTRE LON, LAT IN 0.01 ARC SEC; SDEPTH = DEPTH IN M",
+                f"EARTHQUAKE: LAT {float(earthquake['latitude']):.4f} "
+                f"LON {float(earthquake['longitude']):.4f} "
+                f"DEPTH {float(earthquake['depth']):g} KM"
+                + (f" M{float(earthquake['magnitude']):g}"
+                   if earthquake.get("magnitude") is not None else ""),
+            ]
+        return [line.upper() for line in lines]
+
+    def _su_receiver_coordinates(self, channels):
+        """gx, gy (0.01 arc seconds) and gelev (m) for each channel; zeros where unknown."""
+        params = {"path_params": self.path_params, "exec_params": self.exec_params}
+        ep = self.exec_params
+        gx, gy, gelev = (np.zeros(channels.size, dtype=np.int64) for _ in range(3))
+        missing = []
+        for i, channel in enumerate(channels):
+            try:
+                lat, lon, ele = get_coordinates(int(channel), params, strict=True)
+            except (OSError, KeyError, TypeError):
+                missing.append(int(channel))
+                continue
+            if ep.get("degrade_coordinates"):
+                lat, lon = degrade_coordinates(lat, lon, precision=ep.get("precision"),
+                                               error_metres=ep.get("error_metres"))
+            gx[i] = int(round(float(lon) * 360000))
+            gy[i] = int(round(float(lat) * 360000))
+            gelev[i] = int(round(float(ele)))
+        if missing:
+            logger.warning(f"No coordinates for {len(missing)} of {channels.size} channels "
+                           f"(e.g. {missing[0]}): their gx, gy and gelev are 0.")
+        return dict(gx=gx, gy=gy, gelev=gelev)
 
     def _int32_settings(self, dType: str | None, int_resolution: str) -> tuple[bool, float | None]:
         """Decide between int32 counts and float output; returns ``(use_int, scale)``.
