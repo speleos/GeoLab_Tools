@@ -25,6 +25,7 @@ sources={
 	'process_chain':[
 		{"operation":'decimate_dfdas', "params":{"factors": [2]}},
 		{"operation":'plot_seismic_section', "params":{}},
+		{"operation":'plot_channel_spectrogram', "params":{"fmax": 50}},  # first loaded channel, or "channel": N
 		{"operation":'plot_channels_spectrogram', "params":{"n_channels": 4,  # evenly spaced along the cable,
 		                                                    "fmax": 50, "waveforms": True}},  # or "channels": [...]
 		]

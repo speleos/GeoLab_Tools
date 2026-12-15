@@ -928,6 +928,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.16** (December 2026)
+
+- The `sources.py` template's `EQ_20260413` event also plots the spectrogram of one channel (`plot_channel_spectrogram`).
+
 **0.4.15** (December 2026)
 
 - The `sources.py` template's `EQ_20260413` event plots the spectrograms of four channels (`plot_channels_spectrogram`) after the seismic section.
