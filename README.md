@@ -209,6 +209,8 @@ Commonly used operations:
 | `plot_nsd` | `nsd`, `labels`, `statistic`, `band`, `filename`, `title`, `xlim`, `ylim` | Plots NSD files or tables in one figure, one colour each; without `nsd`, the last `calculate_nsd` |
 | `calculate_coherence_matrix` | `channel_range`, `channel_step` (1), `freqmin`, `freqmax`, `segment_s` (10), `overlap` (0.5), `window`, `write` (True) | Coherence between every pair of channels, averaged over a band; returns the matrix as a DataFrame; see [Coherence matrix](#coherence-matrix) |
 | `plot_coherence_matrix` | `matrix`, `filename`, `title`, `distance` (True), `cmap` | Plots a coherence matrix (default: the last one) against cable distance |
+| `calculate_coherence_spectrum` | `channel_a`, `channel_b`, `segment_s` (10), `overlap` (0.5), `window`, `confidence` (0.95), `write` (True) | Coherence between two channels against frequency, with phase and significance level; see [Coherence matrix](#coherence-matrix) |
+| `plot_coherence_spectrum` | `spectra`, `labels`, `filename`, `title`, `log_frequency`, `phase`, `xlim` | Plots one or more coherence spectra in one figure |
 | `correlate_external` | `signal`, `channel`, `n_neighbours` (0), `max_lag_s` (1), `freqmin`, `freqmax`, `absolute` (True), `trace_id`, `write` (True) | Correlates channels around `channel` with an external record and returns the best channel; see [Correlation with an external signal](#correlation-with-an-external-signal) |
 | `plot_external_correlation` | `result`, `filename`, `title`, `distance` | Plots the last (or a given) `correlate_external` result |
 | `calculate_autocorrelation` | `max_lag_s`, `channel_range`, `channel_step` (1), `freqmin`, `freqmax`, `segment_s`, `write` (True) | Autocorrelation of each channel up to `max_lag_s`; see [Autocorrelation](#autocorrelation) |
@@ -363,6 +365,27 @@ plot_nsd(["NSD/EV1_NSD_spectrogram_*.csv", "NSD/EV2_NSD_land_0-800.csv"],
 m = DAS.calculate_coherence_matrix(channel_range="coastal", freqmin=2, freqmax=10, segment_s=5)
 DAS.plot_coherence_matrix(m)
 m.loc[500, 600]            # coherence between channels 500 and 600
+```
+
+##### Coherence against frequency between two channels
+
+`calculate_coherence_spectrum(channel_a, channel_b, ...)` keeps the frequency dependence for one pair: the magnitude-squared coherence C(f) (as `scipy.signal.coherence`, with `segment_s`, `overlap`, `window`) and the phase of the cross-spectrum. For channel B recording the same signal tau seconds after channel A the phase is -2 pi f tau, so a straight, falling phase gives the delay between the channels. A channel that is not loaded is replaced by the nearest loaded one, with a warning.
+
+The significance level is the coherence that unrelated signals exceed with probability 1 - `confidence`: 1 - (1 - `confidence`)^(1/(n - 1)) for n segments. Overlapping segments are not fully independent, so the level is somewhat optimistic for them.
+
+It returns a DataFrame indexed by `frequency_hz` with `coherence` and `phase_rad`; `attrs` holds the channels, their separation along the cable, the number of segments, the significance level and a label such as `101 - 104 (30 m)`. It is kept in `self.coherence_spectrum` and written to `<coherence_path>/<event><suffix>_coherence_ch<a>-ch<b>.csv` (`write=False` skips it; `das_processor.correlation.read_table` reads it back).
+
+`plot_coherence_spectrum` draws one or more spectra (DataFrames or files, mixed) in one figure, one colour each, with each pair's significance level dashed, and below it the phase where the coherence is above that level. The frequency axis is logarithmic unless `log_frequency=False`; `phase=False` leaves out the phase panel. The figure goes to `<figures_path>/<event><suffix>_coherence_spectrum.png` and `.pdf`.
+
+```python
+near = DAS.calculate_coherence_spectrum(5000, 5005)
+far = DAS.calculate_coherence_spectrum(5000, 5100, write=False)
+DAS.plot_coherence_spectrum([near, far])
+```
+
+```python
+{"operation": "calculate_coherence_spectrum", "params": {"channel_a": 5000, "channel_b": 5005, "segment_s": 5}},
+{"operation": "plot_coherence_spectrum", "params": {}},
 ```
 
 #### Correlation with an external signal
@@ -653,7 +676,7 @@ These do not need a processor or an event, and can be imported from `das_process
 | `get_coordinates(channel, global_params)`, `get_azimuth_dip(...)`, `clear_coords_cache()` | Channel coordinates from the coordinates CSV (read once and cached; edits to the file are noticed) |
 | `station_xml_creation(stream, global_params)` | Write a StationXML file for a `Stream` |
 | `plot_nsd(files, ...)`, `read_nsd(path)`, `compute_nsd(data, fs, ...)`, `write_nsd(...)` | Noise spectral density files and plots (see [Noise spectral density](#noise-spectral-density)) |
-| `compute_coherence_matrix(data, fs, ...)`, `plot_coherence_matrix(matrix, ...)`, `read_coherence(path)`, `write_coherence(...)` | Coherence matrices on any array, their files and plots (see [Coherence matrix](#coherence-matrix)) |
+| `compute_coherence_matrix(data, fs, ...)`, `plot_coherence_matrix(matrix, ...)`, `read_coherence(path)`, `write_coherence(...)`, `compute_coherence_spectrum(x, y, fs, ...)`, `plot_coherence_spectrum(spectra, ...)` | Coherence matrices on any array, their files and plots (see [Coherence matrix](#coherence-matrix)) |
 | `plot_external_correlation(result, ...)`, `ExternalCorrelation` | Plot and result type of `correlate_external`; `das_processor.correlation` also has `align`, `xcorr` and `read_table` |
 | `autocorrelation(data, fs, max_lag_s, ...)`, `plot_autocorrelation(acf, ...)` | Autocorrelations of any array and their plot (see [Autocorrelation](#autocorrelation)) |
 | `plot_beamforming(table, ...)`, `plot_beamforming_map(maps, ...)`, `read_beamforming(path)`, `BeamMaps` | Beamforming plot and files; `das_processor.beamforming.array_processing(stream, ...)` beamforms any ObsPy Stream with coordinates (see [Beamforming](#beamforming)) |
@@ -745,6 +768,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | SEG-Y | `path_params["SGY_path"]/<event><suffix>.sgy` (`dfdas_to_su` with `segy=True`) |
 | Noise spectral density | `path_params["nsd_path"]/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv` (`calculate_nsd`); plot `path_params["figures_path"]/<event><suffix>_NSD.png/.pdf` (`plot_nsd`) |
 | Coherence matrix | `path_params["coherence_path"]/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`calculate_coherence_matrix`); plot `path_params["figures_path"]/<event><suffix>_coherence.png/.pdf` |
+| Coherence spectrum | `path_params["coherence_path"]/<event><suffix>_coherence_ch<a>-ch<b>.csv` (`calculate_coherence_spectrum`); plot `path_params["figures_path"]/<event><suffix>_coherence_spectrum.png/.pdf` |
 | External correlation | `path_params["correlation_path"]/<event><suffix>_xcorr_<trace>_ch<channel>.csv` (`correlate_external`); plot `path_params["figures_path"]/<event><suffix>_xcorr_<channel>.png/.pdf` |
 | Autocorrelation | `path_params["correlation_path"]/<event><suffix>_autocorr_<channel_range>.csv` (`calculate_autocorrelation`); plot `path_params["figures_path"]/<event><suffix>_autocorr.png/.pdf` |
 | Beamforming | `path_params["beamforming_path"]/<event><suffix>_beam_<method>_<fmin>-<fmax>Hz.csv` (`beamform`), power maps `.npz` beside it; plots `path_params["figures_path"]/<event><suffix>_beam.png/.pdf` and `_beam_map.png/.pdf` |
@@ -814,7 +838,7 @@ src/das_processor/
     maps.py            event location map (cartopy)
     su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
     nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
-    coherence.py       coherence matrix between channels (compute, write, read, plot)
+    coherence.py       coherence matrix between channels, coherence spectrum of a pair
     correlation.py     correlation with an external signal, autocorrelations, their plots
     beamforming.py     f-k beamforming (wrapper around ObsPy array_processing)
     convert.py         converts older sources.py files (das-processor convert-sources)
@@ -842,6 +866,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.9** (December 2026)
+
+- `calculate_coherence_spectrum` and `plot_coherence_spectrum`: coherence between two channels against frequency, with the cross-spectral phase and a significance level; several pairs can share a plot.
 
 **0.4.8** (December 2026)
 

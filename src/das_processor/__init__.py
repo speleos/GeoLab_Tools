@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
-    __version__ = "0.4.8"
+    __version__ = "0.4.9"
 
 from .config import init_config, init_whale_templates, load_config
 
@@ -65,7 +65,10 @@ _EXPORTS = {
     ".nsd": ("compute_nsd", "plot_nsd", "read_nsd", "write_nsd"),
     ".correlation": ("ExternalCorrelation", "plot_external_correlation", "autocorrelation", "plot_autocorrelation"),
     ".beamforming": ("BeamMaps", "plot_beamforming", "plot_beamforming_map", "read_beamforming"),
-    ".coherence": ("compute_coherence_matrix", "plot_coherence_matrix", "read_coherence", "write_coherence"),
+    ".coherence": (
+        "compute_coherence_matrix", "plot_coherence_matrix", "read_coherence", "write_coherence",
+        "compute_coherence_spectrum", "plot_coherence_spectrum",
+    ),
     ".convert": ("convert_sources",),
     ".stationxml": ("station_xml_creation",),
     ".filters": ("get_cheby2_coeffs", "zerophase_chebyshev_lowpass_filter"),
@@ -119,7 +122,14 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
     from .nsd import compute_nsd, plot_nsd, read_nsd, write_nsd
     from .correlation import ExternalCorrelation, autocorrelation, plot_autocorrelation, plot_external_correlation
     from .beamforming import BeamMaps, plot_beamforming, plot_beamforming_map, read_beamforming
-    from .coherence import compute_coherence_matrix, plot_coherence_matrix, read_coherence, write_coherence
+    from .coherence import (
+        compute_coherence_matrix,
+        compute_coherence_spectrum,
+        plot_coherence_matrix,
+        plot_coherence_spectrum,
+        read_coherence,
+        write_coherence,
+    )
     from .s3 import get_data_from_S3
     from .stationxml import station_xml_creation
     from .whale import DetectionParams, SpectrogramParams, WhaleResult, detect_baleen_whales

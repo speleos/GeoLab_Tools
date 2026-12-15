@@ -410,6 +410,7 @@ class DASProcessor(PlottingMixin):
         self.nsd_tables = []         # and its tables (metadata in DataFrame.attrs)
         self.coherence_matrix = None  # last calculate_coherence_matrix (DataFrame)
         self.coherence_file = None
+        self.coherence_spectrum = None  # last calculate_coherence_spectrum (DataFrame)
         self.external_correlation = None  # last correlate_external (ExternalCorrelation)
         self.autocorrelation = None   # last calculate_autocorrelation (DataFrame)
         self.autocorrelation_file = None
@@ -1849,6 +1850,89 @@ class DASProcessor(PlottingMixin):
                     f"{freqs[0]:g}-{freqs[-1]:g} Hz, {n_segments} segments{where}")
         return table
 
+    def calculate_coherence_spectrum(self, channel_a, channel_b, segment_s=10.0, overlap=0.5,
+                                     window="hann", confidence=0.95, event=None, suffix=None,
+                                     output_dir=None, write=True):
+        """Coherence between two channels as a function of frequency (see
+        ``das_processor.coherence.compute_coherence_spectrum``).
+
+        Args:
+            channel_a, channel_b: The two DAS channels (the nearest loaded channel is
+                used, with a warning, when one is not loaded).
+            segment_s: Welch segment length in seconds (frequency resolution
+                1/segment_s); the data must hold at least two segments.
+            overlap: Segment overlap, fraction in [0, 1).
+            window: Segment window (a ``scipy.signal.get_window`` name).
+            confidence: For the significance level of the coherence.
+            event, suffix: For the file name (default: the loaded event and the
+                time-lapse window suffix).
+            output_dir: Folder instead of ``path_params["coherence_path"]``
+                (default ``./COHERENCE/``).
+            write: Write ``<event><suffix>_coherence_ch<a>-ch<b>.csv``.
+
+        Returns a DataFrame indexed by ``frequency_hz`` with ``coherence`` and
+        ``phase_rad``; ``attrs`` holds the channels, their separation, ``segments``,
+        ``significance`` and a ``label``. Also kept in ``self.coherence_spectrum``; None
+        when no data is loaded. Plot one or several with ``plot_coherence_spectrum``.
+
+        Raises:
+            ValueError: a channel with NaN samples, the same channel twice, or fewer
+                than two segments.
+        """
+        self.coherence_spectrum = None
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+        a, b = (self._loaded_channel(ch) for ch in (channel_a, channel_b))
+        if a == b:
+            raise ValueError(f"channel_a and channel_b are the same loaded channel ({a})")
+        x = self.dfdas[a].to_numpy(dtype=np.float64)
+        y = self.dfdas[b].to_numpy(dtype=np.float64)
+        for ch, v in ((a, x), (b, y)):
+            if not np.isfinite(v).all():
+                raise ValueError(f"channel {ch} has NaN or inf samples")
+        fs = 1.0 / float(self.dfdas.meta["dt"])
+        table = coherence.compute_coherence_spectrum(x, y, fs, segment_s=segment_s,
+                                                     overlap=overlap, window=window,
+                                                     confidence=confidence)
+        try:
+            separation = f"{abs(float(b) - float(a)) * float(self.dfdas.meta['dx']):g}"
+        except (KeyError, TypeError, ValueError):
+            separation = ""
+        event = event or self.event or "dfdas"
+        suffix = self.filename_suffix if suffix is None else suffix
+        from . import __version__
+        table.attrs.update({
+            "label": f"{a} - {b}" + (f" ({separation} m)" if separation else ""),
+            "event": event, "channel_a": a, "channel_b": b, "separation_m": separation,
+            "start": self.dfdas.index[0], "duration_s": f"{len(self.dfdas) / fs:g}",
+            "fs_hz": f"{fs:g}", "segment_s": f"{segment_s:g}", "overlap": overlap,
+            "window": window, "das_processor": __version__,
+        })
+        self.coherence_spectrum = table
+        where = ""
+        if write:
+            folder = output_dir or self.path_params.get("coherence_path") or "./COHERENCE/"
+            name = f"{str(event).replace(' ', '_')}{suffix}_coherence_ch{a}-ch{b}.csv"
+            path = correlation.write_table(os.path.join(folder, name), table,
+                                           kind="coherence spectrum")
+            table.attrs["file"] = path
+            where = f", written to {path}"
+        above = table["coherence"] > float(table.attrs["significance"])
+        logger.info(f"Coherence spectrum {a}-{b}: {table.attrs['segments']} segments, "
+                    f"{above.mean() * 100:.0f}% of frequencies above the "
+                    f"{confidence * 100:g}% significance level{where}")
+        return table
+
+    def _loaded_channel(self, channel):
+        """``channel`` if loaded, else the nearest loaded channel (with a warning)."""
+        columns = np.asarray(self.dfdas.columns)
+        if channel in set(columns.tolist()):
+            return channel
+        nearest = columns[np.argmin(np.abs(columns.astype(float) - float(channel)))]
+        logger.warning(f"Channel {channel} is not loaded: using the nearest, {nearest}.")
+        return nearest
+
     def correlate_external(self, signal, channel, n_neighbours=0, max_lag_s=1.0, freqmin=None,
                            freqmax=None, absolute=True, fs=None, starttime=None, trace_id=None,
                            event=None, suffix=None, output_dir=None, write=True):
@@ -1900,10 +1984,7 @@ class DASProcessor(PlottingMixin):
         t_ext, ext, fs_ext = correlation.external_series(signal, fs=fs, starttime=starttime)
 
         columns = np.asarray(self.dfdas.columns)
-        if channel not in set(columns.tolist()):
-            nearest = columns[np.argmin(np.abs(columns.astype(float) - float(channel)))]
-            logger.warning(f"Channel {channel} is not loaded: using the nearest, {nearest}.")
-            channel = nearest
+        channel = self._loaded_channel(channel)
         i = int(np.flatnonzero(columns == channel)[0])
         n = max(0, int(n_neighbours))
         channels = columns[max(0, i - n):i + n + 1]

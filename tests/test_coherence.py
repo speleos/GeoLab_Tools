@@ -1,4 +1,5 @@
-"""Coherence matrix: agreement with scipy, known cases, files, channel selection, plots."""
+"""Coherence matrix (agreement with scipy, known cases, files, channel selection, plots)
+and the coherence spectrum of a channel pair."""
 import glob
 import os
 import tempfile
@@ -136,6 +137,94 @@ class Processor(unittest.TestCase):
         p.coherence_matrix = None
         with LogCapture():
             self.assertIsNone(p.plot_coherence_matrix(show=False))
+
+
+def band(n, fs, seed, lo=2.0, hi=10.0):
+    sos = sps.butter(4, [lo, hi], btype="band", fs=fs, output="sos")
+    return sps.sosfiltfilt(sos, np.random.default_rng(seed).normal(size=n))
+
+
+class Spectrum(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(plt.close, "all")
+
+    def test_matches_scipy_and_the_phase_gives_the_delay(self):
+        fs, n = 100.0, 12000
+        rng = np.random.default_rng(2)
+        x = band(n, fs, 1) + 0.1 * rng.normal(size=n)
+        y = np.roll(x, 5) + 0.02 * rng.normal(size=n)        # y = x delayed by 0.05 s
+        t = coh.compute_coherence_spectrum(x, y, fs, segment_s=4)
+        f, c = sps.coherence(x, y, fs=fs, nperseg=400, noverlap=200)
+        np.testing.assert_allclose(t["coherence"], c)
+        np.testing.assert_allclose(t.index, f)
+        good = t.loc[3:9]
+        self.assertTrue((good["coherence"] > 0.9).all())
+        expected = np.angle(np.exp(-2j * np.pi * good.index * 0.05))
+        np.testing.assert_allclose(np.angle(np.exp(1j * (good["phase_rad"] - expected))), 0, atol=0.1)
+        self.assertEqual(t.attrs["segments"], 59)
+        self.assertEqual(t.attrs["significance"], f"{1 - 0.05 ** (1 / 58):.4f}")
+
+    def test_significance_and_errors(self):
+        self.assertEqual(coh.coherence_significance(1), 1.0)
+        self.assertAlmostEqual(coh.coherence_significance(11, 0.95), 1 - 0.05 ** 0.1)
+        with self.assertRaisesRegex(ValueError, "only 1 segment"):
+            coh.compute_coherence_spectrum(np.zeros(300), np.zeros(300), 100.0, segment_s=10)
+        with self.assertRaisesRegex(ValueError, "same length"):
+            coh.compute_coherence_spectrum(np.zeros(300), np.zeros(200), 100.0)
+
+    def processor(self):
+        frame = das_frame(n_ch=10, n_s=6000, dt_s=0.01, dx=10.0, first_channel=100)
+        common = band(6000, 100.0, 3)
+        frame[101] = (frame[101].to_numpy() * 1e8 + common).astype("f4")
+        frame[104] = (frame[104].to_numpy() * 1e8 + np.roll(common, 3)).astype("f4")
+        p = dp.DASProcessor.__new__(dp.DASProcessor)
+        p.__dict__.update(exec_params={}, event_info={}, event="EV 1", filename_suffix="",
+                          coherence_spectrum=None, dfdas=frame,
+                          path_params={"coherence_path": os.path.join(self.tmp.name, "COH"),
+                                       "figures_path": os.path.join(self.tmp.name, "FIG")})
+        return p
+
+    def test_processor_file_and_plot(self):
+        p = self.processor()
+        t = p.calculate_coherence_spectrum(101, 104, segment_s=4)
+        self.assertIs(t, p.coherence_spectrum)
+        self.assertGreater(t.loc[3:9, "coherence"].min(), 0.8)
+        self.assertLess(t.loc[25:45, "coherence"].median(), 0.2)
+        self.assertEqual((t.attrs["label"], t.attrs["separation_m"]), ("101 - 104 (30 m)", "30"))
+        self.assertEqual(t.attrs["file"], os.path.join(self.tmp.name, "COH", "EV_1_coherence_ch101-ch104.csv"))
+        back = pkg.correlation.read_table(t.attrs["file"])
+        np.testing.assert_allclose(back["coherence"], t["coherence"], rtol=1e-5, atol=1e-7)
+        other = p.calculate_coherence_spectrum(100, 102, segment_s=4, write=False)
+        fig = p.plot_coherence_spectrum([t, other, t.attrs["file"]], show=False)
+        ax, axp = fig.axes
+        self.assertEqual([ln.get_label() for ln in ax.get_lines() if not ln.get_label().startswith("_")],
+                         ["101 - 104 (30 m)", "100 - 102 (20 m)", "101 - 104 (30 m)"])
+        self.assertEqual((ax.get_title(), axp.get_xscale()), ("EV 1", "log"))
+        self.assertIn("95% significance", ax.get_legend().get_title().get_text())
+        self.assertEqual(sorted(os.path.basename(f) for f in glob.glob(os.path.join(self.tmp.name, "FIG", "*"))),
+                         ["EV_1_coherence_spectrum.pdf", "EV_1_coherence_spectrum.png"])
+        fig = coh.plot_coherence_spectrum(t, phase=False, log_frequency=False, labels=["A"], show=False)
+        self.assertEqual(len(fig.axes), 1)
+        self.assertEqual(fig.axes[0].get_xscale(), "linear")
+
+    def test_nearest_channel_and_errors(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            t = p.calculate_coherence_spectrum(101.2, 104, segment_s=4, write=False)
+        self.assertTrue(logs.has("Channel 101.2 is not loaded: using the nearest, 101", "WARNING"))
+        self.assertEqual(t.attrs["channel_a"], 101)
+        with self.assertRaisesRegex(ValueError, "same loaded channel"):
+            p.calculate_coherence_spectrum(101, 101.3)
+        p.dfdas.iloc[3, 0] = np.nan
+        with self.assertRaisesRegex(ValueError, "channel 100 has NaN"):
+            p.calculate_coherence_spectrum(100, 101)
+        p.dfdas = None
+        with LogCapture():
+            self.assertIsNone(p.calculate_coherence_spectrum(100, 101))
+            p.coherence_spectrum = None
+            self.assertIsNone(p.plot_coherence_spectrum(show=False))
 
 
 if __name__ == "__main__":

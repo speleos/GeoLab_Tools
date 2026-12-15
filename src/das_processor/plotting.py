@@ -369,6 +369,42 @@ class PlottingMixin:
         logger.info(f"NSD plot saved to {filename}.png/.pdf")
         return fig
 
+    def plot_coherence_spectrum(self, spectra=None, labels=None, filename=None, title=None,
+                                log_frequency=True, phase=True, xlim=None, event=None,
+                                suffix="", show=True):
+        """Plot coherence against frequency for one or more channel pairs (from
+        ``calculate_coherence_spectrum``), one colour each, with the significance levels
+        and the cross-spectral phase.
+
+        Args:
+            spectra: A DataFrame, a file, or a list of them (default: the last
+                ``calculate_coherence_spectrum``).
+            labels: Legend labels (default: ``"<a> - <b> (<separation> m)"``).
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_coherence_spectrum``); PNG and PDF.
+            title: Default: the event.
+            log_frequency: Logarithmic frequency axis.
+            phase: Add the phase panel.
+            xlim: Frequency limits in Hz.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there is nothing to plot.
+        """
+        spectra = self.coherence_spectrum if spectra is None else spectra
+        if spectra is None or (isinstance(spectra, list) and not spectra):
+            logger.warning("No coherence spectrum to plot: run calculate_coherence_spectrum().")
+            return None
+        if filename is None:
+            event = event or self.event or "coherence"
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_coherence_spectrum")
+        fig = _coherence.plot_coherence_spectrum(spectra, labels=labels, filename=filename,
+                                                 title=title, log_frequency=log_frequency,
+                                                 phase=phase, xlim=xlim, show=show)
+        logger.info(f"Coherence spectrum plot saved to {filename}.png/.pdf")
+        return fig
+
     def plot_coherence_matrix(self, matrix=None, filename=None, title=None, distance=True,
                               cmap="viridis", event=None, suffix="", show=True):
         """Plot a coherence matrix (from ``calculate_coherence_matrix``).

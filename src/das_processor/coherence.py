@@ -10,6 +10,9 @@ band. C is between 0 (unrelated) and 1 (one channel is a linear filter of the ot
 the diagonal is 1. For one pair it equals ``scipy.signal.coherence`` averaged over the
 band.
 
+``compute_coherence_spectrum`` keeps the frequency dependence for one pair of channels:
+C(f), the phase of the cross-spectrum and a significance level for C.
+
 Matrix files are CSV: ``#`` comment lines with the metadata, then the matrix with the
 channel numbers as the row and column labels.
 """
@@ -186,4 +189,142 @@ def plot_coherence_matrix(matrix, filename: str | None = None, title: str | None
             fig.savefig(f"{filename}.{fmt}", dpi=300, bbox_inches="tight")
     if show:
         plt.show()
+    return fig
+
+
+# ------------------------------------------------------------ coherence spectrum
+
+def coherence_significance(n_segments: int, confidence: float = 0.95) -> float:
+    """Magnitude-squared coherence that unrelated signals exceed with probability
+    ``1 - confidence``, for ``n_segments`` independent segments:
+    1 - (1 - confidence)^(1 / (n_segments - 1)). Overlapping segments are not fully
+    independent, so this level is somewhat optimistic for them."""
+    if n_segments < 2:
+        return 1.0
+    return float(1.0 - (1.0 - confidence) ** (1.0 / (n_segments - 1)))
+
+
+def compute_coherence_spectrum(x: np.ndarray, y: np.ndarray, fs: float, segment_s: float = 10.0,
+                               overlap: float = 0.5, window: str = "hann",
+                               confidence: float = 0.95) -> pd.DataFrame:
+    """Coherence between two records as a function of frequency.
+
+    Args:
+        x, y: The two records (same length and sampling), without NaN.
+        fs: Sampling rate in Hz.
+        segment_s: Welch segment length in seconds (frequency resolution 1/segment_s);
+            at least two segments must fit.
+        overlap: Segment overlap, fraction in [0, 1).
+        window: Segment window (a ``scipy.signal.get_window`` name).
+        confidence: For the significance level (``attrs["significance"]``).
+
+    Returns a DataFrame indexed by ``frequency_hz`` with ``coherence`` (magnitude
+    squared, 0-1, as ``scipy.signal.coherence``) and ``phase_rad`` (phase of the
+    cross-spectrum of x and y; for y delayed by tau relative to x it is -2 pi f tau).
+    ``attrs`` holds ``segments`` and ``significance``.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if x.ndim != 1 or x.shape != y.shape:
+        raise ValueError("x and y must be 1-D records of the same length")
+    if not 0 <= overlap < 1:
+        raise ValueError("overlap must be in [0, 1)")
+    nperseg = max(2, min(int(round(segment_s * fs)), x.size))
+    noverlap = min(int(round(overlap * nperseg)), nperseg - 1)
+    n_segments = 1 + (x.size - nperseg) // (nperseg - noverlap)
+    if n_segments < 2:
+        raise ValueError(f"only {n_segments} segment of {nperseg / fs:g} s fits the "
+                         f"{x.size / fs:g} s of data: use a shorter segment_s or longer data")
+    kw = dict(fs=fs, window=window, nperseg=nperseg, noverlap=noverlap, detrend="constant")
+    freqs, coh = sps.coherence(x, y, **kw)
+    _, pxy = sps.csd(x, y, **kw)
+    table = pd.DataFrame({"coherence": np.clip(coh, 0, 1), "phase_rad": np.angle(pxy)},
+                         index=pd.Index(freqs, name="frequency_hz"))
+    table.attrs.update(segments=n_segments, confidence=confidence,
+                       significance=f"{coherence_significance(n_segments, confidence):.4f}")
+    return table
+
+
+def plot_coherence_spectrum(spectra, labels=None, filename: str | None = None,
+                            title: str | None = None, log_frequency: bool = True,
+                            phase: bool = True, xlim=None, formats=("png", "pdf"),
+                            show: bool = True):
+    """Plot coherence against frequency for one or more channel pairs, one colour each,
+    with each pair's significance level dashed, and the cross-spectral phase below.
+
+    Args:
+        spectra: A DataFrame from ``DASProcessor.calculate_coherence_spectrum`` (or
+            ``compute_coherence_spectrum``), the path of its file, or a list of them.
+        labels: Legend labels, one per spectrum (default: each one's ``label``).
+        filename: Save as ``<filename>.<format>`` for each of ``formats``.
+        title: Default: the event, when all spectra share one.
+        log_frequency: Logarithmic frequency axis (the 0 Hz bin is left out).
+        phase: Add the phase panel (only where the coherence is above the significance
+            level, where the phase means something).
+        xlim: Frequency limits in Hz.
+        show: Call ``plt.show()``.
+
+    Returns the figure.
+    """
+    import matplotlib.pyplot as plt
+
+    from .correlation import _save, read_table
+
+    if isinstance(spectra, (pd.DataFrame, str, os.PathLike)):
+        spectra = [spectra]
+    spectra = [read_table(s) if not isinstance(s, pd.DataFrame) else s for s in spectra]
+    if not spectra:
+        raise ValueError("no coherence spectra to plot")
+    if labels is not None and len(labels) != len(spectra):
+        raise ValueError(f"{len(labels)} labels for {len(spectra)} spectra")
+
+    if phase:
+        fig, (ax, axp) = plt.subplots(2, 1, figsize=(9, 7), sharex=True,
+                                      gridspec_kw={"height_ratios": [2, 1]})
+    else:
+        fig, ax = plt.subplots(figsize=(9, 5))
+        axp = None
+    events = set()
+    for i, table in enumerate(spectra):
+        f = table.index.to_numpy(dtype=float)
+        keep = f > 0 if log_frequency else np.ones(f.size, bool)
+        colour = f"C{i % 10}"
+        meta = table.attrs
+        label = labels[i] if labels is not None else meta.get("label") or f"pair {i + 1}"
+        ax.plot(f[keep], table["coherence"].to_numpy()[keep], color=colour, lw=1.2, label=label)
+        try:
+            level = float(meta["significance"])
+        except (KeyError, TypeError, ValueError):
+            level = None
+        if level is not None:
+            ax.axhline(level, color=colour, ls="--", lw=0.8, alpha=0.8)
+        if axp is not None and "phase_rad" in table.columns:
+            ok = keep & ((table["coherence"].to_numpy() > level) if level is not None else True)
+            axp.plot(f[ok], table["phase_rad"].to_numpy()[ok], ".", color=colour, ms=3)
+        events.add(str(meta.get("event", "")))
+
+    ax.set_ylim(0, 1.02)
+    ax.set_ylabel("Magnitude-squared coherence")
+    ax.grid(alpha=0.3, which="both")
+    conf = spectra[0].attrs.get("confidence")
+    note = f" (dashed: {float(conf) * 100:g}% significance)" if conf not in (None, "") else ""
+    ax.legend(fontsize="small", title=f"Channel pairs{note}", title_fontsize="small")
+    bottom = axp if axp is not None else ax
+    if axp is not None:
+        axp.set_ylim(-np.pi, np.pi)
+        axp.set_yticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+        axp.set_yticklabels(["-π", "-π/2", "0", "π/2", "π"])
+        axp.set_ylabel("Phase (rad)")
+        axp.grid(alpha=0.3, which="both")
+    if log_frequency:
+        bottom.set_xscale("log")
+    if xlim:
+        bottom.set_xlim(xlim)
+    bottom.set_xlabel("Frequency (Hz)")
+    if title is None and len(events) == 1:
+        title = events.pop()
+    if title:
+        ax.set_title(title)
+    fig.tight_layout()
+    _save(fig, filename, formats, show)
     return fig
