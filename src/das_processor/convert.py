@@ -19,7 +19,10 @@ spacing and every other field stay as they were. What changes:
   built from their ``latitude``, ``longitude``, ``depth``, ``magnitude`` (and
   ``local``); those fields and ``type`` are removed;
 - ``"mode": "seismic"`` is removed (the default mode, ``"load"``, does the same);
-- ``type: "seismic"`` next to an existing ``earthquake`` dict is removed.
+- ``type: "seismic"`` next to an existing ``earthquake`` dict is removed;
+- process-chain steps ``"operation": "plot_spectrogram"`` (removed in 0.4.11) become
+  ``"plot_channel_spectrogram"``, and their ``"freq_type"`` parameter ``"band"`` (the
+  same name in ``exec_params["spectrogram_freq_params"]``).
 
 Problems that need a decision (a seismic event without all four fields, coordinates
 on an event that is not an earthquake) are reported and left as they are.
@@ -37,6 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 EARTHQUAKE_FIELDS = ("latitude", "longitude", "depth", "magnitude")
+#: Renamed process-chain operations: old name -> (new name, {old param: new param})
+RENAMED_OPERATIONS = {"plot_spectrogram": ("plot_channel_spectrogram", {"freq_type": "band"})}
 OPTIONAL_EARTHQUAKE_FIELDS = ("local",)
 
 
@@ -210,6 +215,9 @@ def convert_sources_text(text: str) -> Conversion:
                     '"earthquake" dict if the window should start at the P arrival, '
                     "or delete them")
 
+        if "process_chain" in fields:
+            notes += _rename_operations(src, fields["process_chain"][1], edits)
+
         for f in removed:
             edits.append((*_pair_span(src, *fields[f])[:2], ""))
         if notes:
@@ -226,6 +234,58 @@ def convert_sources_text(text: str) -> Conversion:
     result.text = _tidy(text, data.decode("utf-8"))
     _check(text, result.text)
     return result
+
+
+def _dict_fields(node: ast.Dict) -> dict:
+    return {_string_key(k): (k, v) for k, v in zip(node.keys, node.values)
+            if k is not None and _string_key(k) is not None}
+
+
+def _renamed_string(src: _Text, node: ast.Constant, new: str) -> str:
+    """``node``'s string literal with its text replaced, keeping the quotes."""
+    literal = src.segment(node)
+    return literal.replace(node.value, new, 1)
+
+
+def _rename_operations(src: _Text, chain: ast.expr, edits: list) -> list[str]:
+    """Edits renaming old operations (``RENAMED_OPERATIONS``) in a process chain."""
+    notes = []
+    if not isinstance(chain, (ast.List, ast.Tuple)):
+        return notes
+    for step in chain.elts:
+        if not isinstance(step, ast.Dict):
+            continue
+        fields = _dict_fields(step)
+        op = _const_value(fields["operation"][1]) if "operation" in fields else None
+        if op not in RENAMED_OPERATIONS:
+            continue
+        new_op, params_map = RENAMED_OPERATIONS[op]
+        node = fields["operation"][1]
+        edits.append((src.start(node), src.end(node), _renamed_string(src, node, new_op)))
+        renamed = []
+        params = fields.get("params", (None, None))[1]
+        if isinstance(params, ast.Dict):
+            for old, new in params_map.items():
+                key = _dict_fields(params).get(old, (None,))[0]
+                if key is not None:
+                    edits.append((src.start(key), src.end(key), _renamed_string(src, key, new)))
+                    renamed.append(f"{old} -> {new}")
+        notes.append(f'operation {op} -> {new_op}' + (f" ({', '.join(renamed)})" if renamed else ""))
+    return notes
+
+
+def _expected_chain(chain):
+    if not isinstance(chain, (list, tuple)):
+        return chain
+    out = []
+    for step in chain:
+        if isinstance(step, dict) and step.get("operation") in RENAMED_OPERATIONS:
+            new_op, params_map = RENAMED_OPERATIONS[step["operation"]]
+            step = dict(step, operation=new_op)
+            if isinstance(step.get("params"), dict):
+                step["params"] = {params_map.get(k, k): v for k, v in step["params"].items()}
+        out.append(step)
+    return type(chain)(out)
 
 
 def _tidy(old_text: str, new_text: str) -> str:
@@ -258,6 +318,8 @@ def _expected(old: dict) -> dict:
                 fields = list(EARTHQUAKE_FIELDS) + [f for f in OPTIONAL_EARTHQUAKE_FIELDS if f in event]
                 event["earthquake"] = {f: event.pop(f) for f in fields}
                 event.pop("type")
+        if "process_chain" in event:
+            event["process_chain"] = _expected_chain(event["process_chain"])
         new[name] = event
     return new
 

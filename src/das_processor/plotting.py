@@ -639,110 +639,16 @@ class PlottingMixin:
         plt.tight_layout()
         plt.show()
 
-    def plot_spectrogram(self, freq_type="no_filter", suffix=""):
-        pp = self.path_params
-        sfp = self.exec_params.get('spectrogram_freq_params', {})
-
-        if self.mseed_stream is None:
-            logger.warning("No ObsPy Stream found in memory. Attempting to create from self.dfdas...")
-            self.dfdas_to_mseed(self.event, write=False, format=None, dType=float, decimate=False)
-
-        trace = self.mseed_stream[0].copy()  # Work with a copy to avoid modifying the original
-
-        if freq_type in sfp:
-            fmin = sfp[freq_type]["fmin"]
-            fmax = sfp[freq_type]["fmax"]
-            if fmax == "nyquist":
-                fmax=trace.stats.sampling_rate * 0.5
-        else:
-            fmin=0.01
-            fmax=trace.stats.sampling_rate * 0.5
-
-        if fmax>trace.stats.sampling_rate * 0.5:
-            fmax=trace.stats.sampling_rate * 0.5
-
-        fmax=40
-
-        trace.filter('bandpass',freqmin=fmin,freqmax=fmax, corners=4, zerophase=True)    
-
-        fig = plt.figure(figsize=(20, 10))
-        ax1 = fig.add_axes([0.1, 1.1, 0.7, 0.2])  # [left, bottom, width, height]
-        if freq_type != "whales":
-            cmap='coolwarm'
-            ax2 = fig.add_axes([0.1, 0.7, 0.7, 0.3]) #low freq
-            ax3 = fig.add_axes([0.1, 0.1, 0.7, 0.6]) #high freq
-        else:
-            cmap='viridis'
-            ax2 = fig.add_axes([0.1, 0.1, 0.7, 0.8]) #low freq
-
-        ax4 = fig.add_axes([0.83, 0.1, 0.03, 0.9])
-
-        # Make time vector
-        t = np.arange(trace.stats.npts) / trace.stats.sampling_rate
-
-        # Plot waveform (top subfigure)
-        ax1.plot(t, trace.data, 'k')
-        ax1.set_xlim(t[0], t[-1])
-
-        # Plot spectrogram - Low frequencies (bottom subfigure)
-        spec_high_freq = ax2.specgram(trace.data, Fs=trace.stats.sampling_rate, cmap=cmap, NFFT=256, noverlap=128)
-        plt.colorbar(spec_high_freq[3], cax=ax4)
-
-        # Plot spectrogram - High frequencies (middle subfigure)
-        if freq_type != "whales":
-            #spec_low_freq = ax3.specgram(trace.data, Fs=trace.stats.sampling_rate, cmap=cmap, NFFT=1024, noverlap=512)
-            ax3.imshow(spec_high_freq[3].get_array(), aspect='auto', extent=spec_high_freq[3].get_extent(), origin='lower', cmap=cmap)
-            plt.colorbar(spec_high_freq[3], cax=ax4)
-
-        # Set y-axis scale to logarithmic
-
-        yticks = [0.01, 0.05, 0.1, 0.2, 0.5, 1]
-        #ax3.set_ylim(bottom=0.01)  # Set lower limit for logarithmic scale
-        if freq_type != "whales":
-            ax3.set_yscale('log')
-            ax3.set_ylim(bottom=fmin)  # Set lower limit for logarithmic scale
-            ax3.set_ylim(top=1)  # Set upper limit for logarithmic scale
-            ax3.set_yticks(yticks)
-            ax3.spines['top'].set_visible(False)
-            ax3.set_yticklabels(yticks)
-            ax3.set_xlabel('Time (s)')
-        else:
-            ax1.set_xlabel('Time (s)')
-
-        ax2.set_xticks([])
-        ax2.set_ylim(bottom=1)  # Set lower limit for linear scale
-        ax2.set_ylim(top=fmax)  # Set lower limit for linear scale
-        ax2.spines['bottom'].set_visible(False)
-        # Set the x-axis of ax3 to hours
-        ax1.set_xticks([])
-        ax1.set_ylabel('Amplitude')
-        ax2.set_ylabel('Frequency (Hz)')
-        ax4.set_ylabel('Amplitude (dB)')
-
-        if suffix:
-            suffix = f"_{suffix}"
-        filename=os.path.join(pp.get("figures_path"), f'{self.event}_fmin{fmin}_single_channel_spectrogram_dist-{trace.stats.distance}_{int((t[-1]+1)/3600)}h{suffix}')
-        logger.info("%s %s", "saving figure to ", filename)
-        distance_km = trace.stats.distance / 1000
-        fig.suptitle(f'Spectrogram for channel at {distance_km:.3f} km', y=1.0)
-        fig.savefig(filename+'.pdf',dpi=600, format='pdf', bbox_inches='tight', pad_inches=0.1)
-        fig.savefig(filename+'.png',dpi=300, format='png')
-        plt.show()
-        plt.close()  
-
-        return
-
-    def plot_channel_spectrogram(self, channel, segment_s=None, overlap=0.5, window="hann",
-                                 fmin=None, fmax=None, freqmin=None, freqmax=None,
+    def plot_channel_spectrogram(self, channel=None, segment_s=None, overlap=0.5, window="hann",
+                                 fmin=None, fmax=None, freqmin=None, freqmax=None, band=None,
                                  log_frequency=False, vmin=None, vmax=None, cmap="viridis",
                                  filename=None, title=None, event=None, suffix="", show=True):
         """Spectrogram of one DAS channel, under its waveform (see
-        ``das_processor.spectrogram``). Works on ``self.dfdas`` directly, for any
-        loaded channel (``plot_spectrogram`` uses the first trace of the MiniSEED
-        stream).
+        ``das_processor.spectrogram``), for any loaded channel.
 
         Args:
-            channel: DAS channel (the nearest loaded one, with a warning, if not loaded).
+            channel: DAS channel (the nearest loaded one, with a warning, if not loaded;
+                default: the first loaded channel).
             segment_s: Segment length in seconds (frequency resolution 1/segment_s;
                 default: about 200 segments over the record).
             overlap, window: Segment overlap (fraction) and window.
@@ -750,6 +656,11 @@ class PlottingMixin:
             freqmin, freqmax: Optional band-pass (zero phase) applied to the record
                 before plotting and computing the spectrogram; the record is then
                 also detrended and tapered.
+            band: Name of a band in ``exec_params["spectrogram_freq_params"]``
+                (``{"name": {"fmin": ..., "fmax": ... or "nyquist"}}``): its limits are
+                the band-pass and the frequency axis, unless freqmin/freqmax or
+                fmin/fmax are given. (This replaces ``freq_type`` of the removed
+                ``plot_spectrogram``.)
             log_frequency: Logarithmic frequency axis.
             vmin, vmax: Colour limits in dB (default: 2nd and 99.8th percentiles).
             cmap: Colour map.
@@ -765,12 +676,25 @@ class PlottingMixin:
         if self.dfdas is None:
             logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
             return None
-        channel = self._loaded_channel(channel)
+        fs = 1.0 / float(self.dfdas.meta["dt"])
+        if band is not None:
+            bands = self.exec_params.get("spectrogram_freq_params") or {}
+            if band in bands:
+                lo = bands[band].get("fmin")
+                hi = bands[band].get("fmax")
+                hi = fs / 2 if hi in (None, "nyquist") else min(float(hi), fs / 2)
+                freqmin = lo if freqmin is None else freqmin
+                freqmax = (hi if hi < fs / 2 else None) if freqmax is None else freqmax
+                fmin = lo if fmin is None else fmin
+                fmax = hi if fmax is None else fmax
+            else:
+                logger.warning(f"Band {band!r} is not in exec_params['spectrogram_freq_params']: "
+                               "no band-pass.")
+        channel = self._loaded_channel(self.dfdas.columns[0] if channel is None else channel)
         x = self.dfdas[channel].to_numpy(dtype=np.float64)
         if not np.isfinite(x).all():
             raise ValueError(f"channel {channel} has NaN or inf samples")
         meta = self.dfdas.meta
-        fs = 1.0 / float(meta["dt"])
         if freqmin or freqmax:
             x = _correlation.condition(x, fs, freqmin, freqmax)
         unit = "normalized" if meta.get("normalization") else str(meta.get("unit") or "").strip()

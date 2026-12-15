@@ -82,6 +82,21 @@ class Plot(unittest.TestCase):
         self.assertEqual(sorted(os.path.basename(f) for f in glob.glob(os.path.join(self.tmp.name, "FIG", "*"))),
                          ["EV_1_spectrogram_ch102.pdf", "EV_1_spectrogram_ch102.png"])
 
+    def test_band_from_exec_params_and_default_channel(self):
+        p = self.processor()
+        p.exec_params["spectrogram_freq_params"] = {"low": {"fmin": 2, "fmax": 15},
+                                                    "all": {"fmin": 0.5, "fmax": "nyquist"}}
+        fig = p.plot_channel_spectrogram(102, band="low", show=False)
+        self.assertEqual(fig.axes[1].get_ylim(), (2.0, 15.0))
+        self.assertIn("2-15 Hz", fig.axes[0].get_title())
+        fig = p.plot_channel_spectrogram(102, band="all", fmax=30, show=False)
+        self.assertEqual(fig.axes[1].get_ylim(), (0.5, 30.0))
+        self.assertIn("above 0.5 Hz", fig.axes[0].get_title())
+        with LogCapture() as logs:
+            fig = p.plot_channel_spectrogram(band="nope", show=False)      # first channel
+        self.assertTrue(logs.has("Band 'nope' is not in", "WARNING"))
+        self.assertEqual(p.channel_spectrogram["channel"], 100)
+
     def test_options_nearest_channel_and_no_data(self):
         p = self.processor()
         with LogCapture() as logs:

@@ -153,6 +153,8 @@ In the `earthquake` dict, `local` (`True`/`False`) sets whether the record-secti
 
 ### Converting an older `sources.py`
 
+The tool also updates process-chain steps whose operation was renamed or replaced (below).
+
 Before version 0.4.0 an earthquake was marked with `"type": "seismic"`, with `latitude`, `longitude`, `depth`, `magnitude` (and `local`) at the top level of the event, and many events also had `"mode": "seismic"`. Such files still run, with a deprecation warning for each event, and `validate_sources` reports them. Convert them once:
 
 ```bash
@@ -176,6 +178,7 @@ What the conversion does:
 | `"type": "seismic"` (or any type starting with `seismic`) with the four fields | `"earthquake": {"latitude": ..., "longitude": ..., "depth": ..., "magnitude": ..., "local": ...}`; the fields and `type` are removed |
 | `"mode": "seismic"` | removed (the default mode, `"load"`, does the same) |
 | `"type": "seismic"` next to an `earthquake` dict | removed |
+| process-chain step `"operation": "plot_spectrogram"` (removed in 0.4.11), `"params": {"freq_type": ...}` | `"operation": "plot_channel_spectrogram"`, `"params": {"band": ...}` (the same band of `exec_params["spectrogram_freq_params"]`; without `channel`, the first loaded channel, as before) |
 
 The file is edited in place as text: comments, spacing and all other fields stay as they were, and a comment that sat on a moved field's line is kept on the `earthquake` line. Before writing, the tool checks that the new file parses and holds exactly the converted events. A file that needs no change is not rewritten, so running it twice is safe.
 
@@ -225,8 +228,7 @@ Commonly used operations:
 | `extract_channel_subset` | `offset_range_key` | Keeps the channels of a named entry in `offset_ranges` |
 | `fk_filter` | `vmin`, `vmax`, `sigma`, `taper`, `dtype` | Apparent-velocity (frequency-wavenumber) pass filter on `dfdas`, in place |
 | `plot_seismic_section` / `plot_seismic_2d` / `plot_seismic_zoom` / `plot_seismic_enhanced` | `channel_step`, `start_offset_km`, `end_offset_km`, `max_time_s`, `scale_factor`, ... | Quick record sections of the loaded `dfdas` (use travel-time phases, so they expect an earthquake). `plot_seismic_enhanced` draws three panels titled with the event name: AGC-normalised wiggles, a heatmap and the stacked trace, band-passed 0.5-20 Hz, with P, S and T marks |
-| `plot_spectrogram` | `freq_type` | Spectrogram of the first trace of the MiniSEED stream, with the frequency bands of `exec_params["spectrogram_freq_params"]` |
-| `plot_channel_spectrogram` | `channel`, `segment_s`, `overlap`, `window`, `fmin`, `fmax`, `freqmin`, `freqmax`, `log_frequency`, `vmin`, `vmax`, `cmap` | Spectrogram of any loaded channel under its waveform; see [Spectrogram of a channel](#spectrogram-of-a-channel) |
+| `plot_channel_spectrogram` | `channel`, `segment_s`, `overlap`, `window`, `fmin`, `fmax`, `freqmin`, `freqmax`, `band`, `log_frequency`, `vmin`, `vmax`, `cmap` | Spectrogram of any loaded channel under its waveform; see [Spectrogram of a channel](#spectrogram-of-a-channel) |
 | `calculate_hilbert_envelope` | `params` | Envelope calculation and plot |
 | `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
 | `plot_record_sections` | `dataset`, `agc`, `agc_window_s`, `t_phase`, `freqmin`, `freqmax` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces. See [Record section options](#record-section-options) |
@@ -314,11 +316,14 @@ With `segy=True` the file is SEG-Y rev 1, `<SGY_path>/<event><suffix>.sgy`:
 
 #### Spectrogram of a channel
 
-`plot_channel_spectrogram(channel, ...)` draws the waveform of one channel and, below it, its spectrogram: the power spectral density of overlapping segments (`scipy.signal.spectrogram`) in dB relative to 1 (data unit)²/Hz, against UTC time. It works on `dfdas` directly, for any loaded channel (the nearest one, with a warning, if `channel` is not loaded); `plot_spectrogram` instead uses the first trace of the MiniSEED stream.
+`plot_channel_spectrogram(channel, ...)` draws the waveform of one channel and, below it, its spectrogram: the power spectral density of overlapping segments (`scipy.signal.spectrogram`) in dB relative to 1 (data unit)²/Hz, against UTC time. It works for any loaded channel (the nearest one, with a warning, if `channel` is not loaded; without `channel`, the first loaded one).
 
 - **Resolution:** `segment_s` sets the segment length, and so the frequency resolution (1/`segment_s`) against the time resolution. The default gives about 200 segments over the record (a power of two of at least 64 samples). `overlap` (0.5) and `window` (`"hann"`) as usual.
 - **Display:** `fmin`/`fmax` limit the frequency axis (default up to Nyquist), `log_frequency=True` makes it logarithmic, and the colours span the 2nd to 99.8th percentiles of the dB values shown unless `vmin`/`vmax` are given.
 - **Filtering:** `freqmin`/`freqmax` band-pass the record (zero phase, after detrending and tapering) before the waveform and the spectrogram are drawn.
+- **Named bands:** `band` names an entry of `exec_params["spectrogram_freq_params"]`, e.g. `{"whales": {"fmin": 10, "fmax": 40}, "all": {"fmin": 0.01, "fmax": "nyquist"}}`; its limits become the band-pass and the frequency axis unless `freqmin`/`freqmax` or `fmin`/`fmax` are given.
+
+`plot_spectrogram` was removed in 0.4.11. `das-processor convert-sources` rewrites its process-chain steps as `plot_channel_spectrogram`, with `freq_type` renamed `band` (see [Converting an older `sources.py`](#converting-an-older-sourcespy)).
 
 The figure goes to `<figures_path>/<event><suffix>_spectrogram_ch<channel>.png` and `.pdf`; the frequencies, segment times (s) and PSD are kept in `self.channel_spectrogram`. `das_processor.spectrogram` has `compute_spectrogram` and `plot_spectrogram` for any record.
 
@@ -826,6 +831,8 @@ The package installs one command, `das-processor`:
 
 **Warnings "type 'seismic' with top-level coordinates is deprecated" or "mode 'seismic' is deprecated"**: the `sources.py` predates version 0.4.0. Run `das-processor convert-sources sources.py`.
 
+**Warning "Method plot_spectrogram not found in DASProcessor"**: `plot_spectrogram` was removed in 0.4.11. Run `das-processor convert-sources sources.py` to switch the steps to `plot_channel_spectrogram`.
+
 **`ModuleNotFoundError: No module named 'sources'`**: the configuration files are not in the current folder. Run `das-processor init` there, or start Python from the folder that contains them.
 
 **`<event>: '<name>' does not exist in the defined channel_ranges`**: the event's `channel_ranges` value is not a key in `channel_ranges` in `defaults.py`.
@@ -888,6 +895,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.11** (December 2026)
+
+- `plot_spectrogram` removed: use `plot_channel_spectrogram`, which now takes `band` (a band of `exec_params["spectrogram_freq_params"]`, as `freq_type` did) and defaults to the first loaded channel. `das-processor convert-sources` updates process chains.
 
 **0.4.10** (December 2026)
 

@@ -140,6 +140,33 @@ class Cases(unittest.TestCase):
                               '"depth": 3, "magnitude": 4, "note": "ção"}')
         self.assertEqual(events(result.text)["Sismo à noite"]["note"], "ção")
 
+    def test_plot_spectrogram_steps_are_renamed(self):
+        text = """sources = {
+"S": {"start_time": "x", "channel_ranges": "A",  # spectra
+      "process_chain": [
+          {"operation": 'plot_spectrogram', "params": {'freq_type': "whales", "x": 1}},  # keep me
+          {"operation": "plot_spectrogram"},
+          {"operation": "decimate_dfdas", "params": {"factors": [2]}},
+      ]},
+"EQ": {"start_time": "x", "type": "seismic", "latitude": 1, "longitude": 2, "depth": 3,
+       "magnitude": 4, "process_chain": [{"operation": "plot_spectrogram", "params": {}}]},
+}
+"""
+        result = conv.convert_sources_text(text)
+        new = ast.literal_eval(conv._sources_dict(ast.parse(result.text)))
+        chain = new["S"]["process_chain"]
+        self.assertEqual(chain[0], {"operation": "plot_channel_spectrogram", "params": {"band": "whales", "x": 1}})
+        self.assertEqual(chain[1], {"operation": "plot_channel_spectrogram"})
+        self.assertEqual(chain[2]["operation"], "decimate_dfdas")
+        self.assertIn("{\"operation\": 'plot_channel_spectrogram', \"params\": {'band': \"whales\"", result.text)
+        self.assertIn("# keep me", result.text)
+        self.assertEqual(new["EQ"]["process_chain"][0]["operation"], "plot_channel_spectrogram")
+        self.assertEqual(new["EQ"]["earthquake"]["depth"], 3)
+        report = result.report()
+        self.assertIn("'S': operation plot_spectrogram -> plot_channel_spectrogram (freq_type -> band); "
+                      "operation plot_spectrogram -> plot_channel_spectrogram", report)
+        self.assertFalse(conv.convert_sources_text(result.text).modified)
+
     def test_files_without_a_sources_dict_are_refused(self):
         for text, message in (("x = 1\n", "no `sources"), ("sources = dict(a=1)\n", "not a dict literal")):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
