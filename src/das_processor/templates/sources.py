@@ -37,6 +37,13 @@ sources={
 		{"operation":'calculate_autocorrelation', "params":{"max_lag_s": 5,  # lags 0-5 s, each loaded channel,
 		                                                    "freqmin": 2, "freqmax": 10}},  # band-passed first
 		{"operation":'plot_autocorrelation', "params":{}},  # the autocorrelations just calculated
+		{"operation":'beamform', "params":{"freqmin": 2, "freqmax": 10, "win_len_s": 2,  # 2 s windows, Bartlett
+		                                   "channel_step": 2,  # every 2nd loaded channel
+		                                   "geometry": 'line'}},  # slowness along the cable; 'coords' gives 2-D
+		                                                          # slowness and back azimuth, but needs the
+		                                                          # coordinates CSV of path_params
+		{"operation":'plot_beamforming', "params":{}},      # power, slowness and velocity against time
+		{"operation":'plot_beamforming_map', "params":{}},  # power against time and slowness along the cable
 		]
 	},
 

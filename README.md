@@ -928,6 +928,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.21** (December 2026)
+
+- The `sources.py` template's `EQ_20260413` event also beamforms the loaded channels along the cable in 2-10 Hz (`beamform` with `geometry="line"`) and plots the result against time and the power against slowness (`plot_beamforming`, `plot_beamforming_map`).
+
 **0.4.20** (December 2026)
 
 - The `sources.py` template has a new example event, `EXTERNAL_CORRELATION`: `correlate_external` with an external MiniSEED file (a channel and 20 neighbours on each side, 2-10 Hz, lags up to 2 s), then `plot_external_correlation`. It is a separate event because it needs a file of your own.
