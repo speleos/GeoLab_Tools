@@ -50,7 +50,7 @@ from .plotting import PlottingMixin
 from .s3 import get_data_from_S3  # noqa: F401
 from .scaling import check_int32_scaling, INT32_MAX, INT32_SCALES  # noqa: F401
 from .stationxml import station_xml_creation  # noqa: F401
-from . import nsd, su
+from . import coherence, nsd, su
 from .whale import (
     DetectionParams, SpectrogramParams, WhaleResult, as_params, detect_baleen_whales,
     format_report, resolve_template,
@@ -408,6 +408,8 @@ class DASProcessor(PlottingMixin):
         self.filename_suffix = ""
         self.nsd_files = []          # files written by the last calculate_nsd
         self.nsd_tables = []         # and its tables (metadata in DataFrame.attrs)
+        self.coherence_matrix = None  # last calculate_coherence_matrix (DataFrame)
+        self.coherence_file = None
         
         # New attributes to store parameters calculated during processing
         self.datetime_start = None
@@ -1769,6 +1771,98 @@ class DASProcessor(PlottingMixin):
             logger.info(f"NSD {label}: {channels.size} channels, {len(table)} frequencies "
                         f"up to {table.index[-1]:g} Hz{where}")
         return list(self.nsd_files) if write else list(self.nsd_tables)
+
+    def calculate_coherence_matrix(self, channel_range=None, channel_step=1, freqmin=None,
+                                   freqmax=None, segment_s=10.0, overlap=0.5, window="hann",
+                                   event=None, suffix=None, output_dir=None, write=True):
+        """Magnitude-squared coherence between every pair of loaded channels, averaged
+        over a frequency band (see ``das_processor.coherence``).
+
+        Args:
+            channel_range: Name in ``channel_ranges`` (defaults.py): use the channels of
+                all its triplets, in order (default: all loaded channels).
+            channel_step: Keep every n-th of those channels (the matrix grows as the
+                square of the number of channels).
+            freqmin, freqmax: Band in Hz (default: above 0 to the Nyquist frequency).
+            segment_s: Welch segment length in seconds; the data must hold at least two.
+            overlap: Segment overlap, fraction in [0, 1).
+            window: Segment window (a ``scipy.signal.get_window`` name).
+            event, suffix: For the file name (default: the loaded event and the
+                time-lapse window suffix).
+            output_dir: Folder instead of ``path_params["coherence_path"]``
+                (default ``./COHERENCE/``).
+            write: Write ``<event><suffix>_coherence_<freqmin>-<freqmax>Hz.csv``.
+
+        Returns the matrix as a DataFrame (rows and columns labelled by channel, metadata
+        in ``.attrs``), also kept in ``self.coherence_matrix`` (and the file in
+        ``self.coherence_file``); None when no data is loaded or no channel is left.
+        Plot it with ``plot_coherence_matrix``.
+
+        Raises:
+            ValueError: unknown ``channel_range``, fewer than two segments, or no
+                frequency in the band.
+        """
+        self.coherence_matrix = self.coherence_file = None
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+        if channel_range is None:
+            channels = np.asarray(self.dfdas.columns)
+            label = "all channels"
+        else:
+            if channel_range not in self.channel_ranges:
+                raise ValueError(f"channel_range {channel_range!r} is not in channel_ranges "
+                                 f"(defaults.py): {sorted(self.channel_ranges)}")
+            sets = [ch for *_, ch in self._channel_range_sets(channel_range)]
+            channels = np.concatenate(sets) if sets else np.array([], dtype=int)
+            channels = channels[np.sort(np.unique(channels, return_index=True)[1])]
+            label = str(channel_range)
+        channels = channels[::max(1, int(channel_step))]
+        if channels.size == 0:
+            logger.warning(f"Coherence matrix: no loaded channels in {label}.")
+            return None
+
+        data = self.dfdas[channels].to_numpy(dtype=np.float64)
+        finite = np.isfinite(data).all(axis=0)
+        if not finite.all():
+            logger.warning(f"Coherence matrix: {np.sum(~finite)} channels with NaN or inf "
+                           f"samples left out (e.g. {channels[~finite][0]}).")
+            data, channels = data[:, finite], channels[finite]
+            if channels.size == 0:
+                return None
+        if channels.size > 2000:
+            logger.warning(f"Coherence matrix of {channels.size} channels: "
+                           f"{channels.size ** 2 * 8 / 1e9:.1f} GB per frequency; "
+                           "consider channel_step.")
+
+        fs = 1.0 / float(self.dfdas.meta["dt"])
+        matrix, freqs, n_segments = coherence.compute_coherence_matrix(
+            data, fs, freqmin=freqmin, freqmax=freqmax, segment_s=segment_s,
+            overlap=overlap, window=window)
+        event = event or self.event or "dfdas"
+        suffix = self.filename_suffix if suffix is None else suffix
+        from . import __version__
+        table = pd.DataFrame(matrix, index=pd.Index(channels, name="channel"), columns=channels)
+        table.attrs.update({
+            "event": event, "channel_range": label,
+            "channels": f"{channels.size} ({channels[0]}-{channels[-1]})",
+            "channel_step": channel_step, "dx": self.dfdas.meta.get("dx", ""),
+            "start": self.dfdas.index[0], "duration_s": f"{self.dfdas.shape[0] / fs:g}",
+            "fs_hz": f"{fs:g}", "freqmin_hz": f"{freqs[0]:g}", "freqmax_hz": f"{freqs[-1]:g}",
+            "frequencies": len(freqs), "segment_s": f"{segment_s:g}", "segments": n_segments,
+            "overlap": overlap, "window": window, "das_processor": __version__,
+        })
+        self.coherence_matrix = table
+        where = ""
+        if write:
+            folder = output_dir or self.path_params.get("coherence_path") or "./COHERENCE/"
+            name = (f"{str(event).replace(' ', '_')}{suffix}_coherence_"
+                    f"{freqs[0]:g}-{freqs[-1]:g}Hz.csv")
+            self.coherence_file = coherence.write_coherence(os.path.join(folder, name), table)
+            where = f", written to {self.coherence_file}"
+        logger.info(f"Coherence matrix of {channels.size} channels ({label}), "
+                    f"{freqs[0]:g}-{freqs[-1]:g} Hz, {n_segments} segments{where}")
+        return table
 
     def _channel_range_sets(self, channel_range):
         """(min, max, step, loaded channels) for each triplet of a channel range."""

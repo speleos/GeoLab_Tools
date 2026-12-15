@@ -12,6 +12,7 @@ path_params={
     "MSEED_path": './MSEED/',
     "SGY_path": './SGY/',
     "nsd_path": './NSD/',
+    "coherence_path": './COHERENCE/',
     
     "experiment_path": './DAS-DATA/',
 

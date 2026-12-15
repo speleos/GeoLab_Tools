@@ -207,6 +207,8 @@ Commonly used operations:
 | `normalize_traces` | `normalization_strategy` (`"rms"`, default, or `"std"`) | Divides every channel by its own RMS or standard deviation (NaNs ignored); all-zero or all-NaN channels are left unchanged. The data become dimensionless, so export float, not int32, MiniSEED afterwards |
 | `calculate_nsd` | `channel_range`, `segment_s` (10), `overlap` (0.5), `window` (`"hann"`), `percentiles` (`[10, 90]`), `output_dir`, `write` (True) | Noise spectral density per channel set, one file per set; returns the files (the tables with `write=False`); see [Noise spectral density](#noise-spectral-density) |
 | `plot_nsd` | `nsd`, `labels`, `statistic`, `band`, `filename`, `title`, `xlim`, `ylim` | Plots NSD files or tables in one figure, one colour each; without `nsd`, the last `calculate_nsd` |
+| `calculate_coherence_matrix` | `channel_range`, `channel_step` (1), `freqmin`, `freqmax`, `segment_s` (10), `overlap` (0.5), `window`, `write` (True) | Coherence between every pair of channels, averaged over a band; returns the matrix as a DataFrame; see [Coherence matrix](#coherence-matrix) |
+| `plot_coherence_matrix` | `matrix`, `filename`, `title`, `distance` (True), `cmap` | Plots a coherence matrix (default: the last one) against cable distance |
 | `dfdas_to_mseed` | `write`, `format`, `dType`, `decimate`, `filename`, `stationXML` | Converts to an ObsPy `Stream` and optionally writes MiniSEED |
 | `dfdas_to_csv` | `params` | Saves the decimated data to CSV |
 | `dfdas_to_su` | `filename`, `byte_order`, `fldr`, `coordinates`, `segy` | Writes Seismic Unix, or SEG-Y with `segy=True`, with the cable distance in the headers; see [Seismic Unix and SEG-Y output](#seismic-unix-and-seg-y-output) |
@@ -333,6 +335,27 @@ DAS.plot_nsd(files + tables)                                     # both ranges i
 from das_processor import plot_nsd
 plot_nsd(["NSD/EV1_NSD_spectrogram_*.csv", "NSD/EV2_NSD_land_0-800.csv"],
          filename="FIGURES/NSD_comparison", ylim=(1e-12, 1e-8))
+```
+
+#### Coherence matrix
+
+`calculate_coherence_matrix` computes the magnitude-squared coherence between every pair of channels, C = |S_ij|^2 / (S_ii S_jj), from Welch cross-spectra (`segment_s`-long segments, `overlap`, `window`), averaged over the frequencies from `freqmin` to `freqmax` (default: the whole band above 0 Hz). C is 0 for unrelated channels and 1 when one channel is a linearly filtered copy of the other; the diagonal is 1. For one pair it equals `scipy.signal.coherence` averaged over the band.
+
+- **Channels:** all loaded channels, or those of a `channel_ranges` entry (`channel_range`, all its triplets together), thinned with `channel_step`. The matrix grows as the square of the number of channels, so thin long cables. Channels with NaN samples are left out.
+- **Segments:** the data must hold at least two segments; coherence from a single segment is 1 everywhere.
+- **Output:** it returns the matrix as a DataFrame (rows and columns labelled by channel, metadata in `.attrs`) and keeps it in `self.coherence_matrix`. With `write=True` (default) it also writes `<coherence_path>/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`path_params["coherence_path"]`, default `./COHERENCE/`); `read_coherence(path)` reads it back.
+
+`plot_coherence_matrix` draws the matrix as an image, with the cable distance in km on both axes (`distance=False` for channel numbers) and the event and band as the title. It takes the DataFrame or a matrix file, and by default the last calculation; the figure goes to `<figures_path>/<event><suffix>_coherence.png` and `.pdf`. Channels are drawn one cell each, so a gap between channel ranges is not to scale; the tick labels give the real positions.
+
+```python
+{"operation": "calculate_coherence_matrix", "params": {"channel_step": 10, "freqmin": 1, "freqmax": 20}},
+{"operation": "plot_coherence_matrix", "params": {}},
+```
+
+```python
+m = DAS.calculate_coherence_matrix(channel_range="coastal", freqmin=2, freqmax=10, segment_s=5)
+DAS.plot_coherence_matrix(m)
+m.loc[500, 600]            # coherence between channels 500 and 600
 ```
 
 ## Running events
@@ -549,6 +572,7 @@ These do not need a processor or an event, and can be imported from `das_process
 | `get_coordinates(channel, global_params)`, `get_azimuth_dip(...)`, `clear_coords_cache()` | Channel coordinates from the coordinates CSV (read once and cached; edits to the file are noticed) |
 | `station_xml_creation(stream, global_params)` | Write a StationXML file for a `Stream` |
 | `plot_nsd(files, ...)`, `read_nsd(path)`, `compute_nsd(data, fs, ...)`, `write_nsd(...)` | Noise spectral density files and plots (see [Noise spectral density](#noise-spectral-density)) |
+| `compute_coherence_matrix(data, fs, ...)`, `plot_coherence_matrix(matrix, ...)`, `read_coherence(path)`, `write_coherence(...)` | Coherence matrices on any array, their files and plots (see [Coherence matrix](#coherence-matrix)) |
 
 ## Whale call detection
 
@@ -636,6 +660,7 @@ For another species or sampling rate, pass your own file with `template="my_temp
 | Seismic Unix | `path_params["SGY_path"]/<event><suffix>.su` (`dfdas_to_su`) |
 | SEG-Y | `path_params["SGY_path"]/<event><suffix>.sgy` (`dfdas_to_su` with `segy=True`) |
 | Noise spectral density | `path_params["nsd_path"]/<event><suffix>_NSD_<channel_range>_<min>-<max>.csv` (`calculate_nsd`); plot `path_params["figures_path"]/<event><suffix>_NSD.png/.pdf` (`plot_nsd`) |
+| Coherence matrix | `path_params["coherence_path"]/<event><suffix>_coherence_<fmin>-<fmax>Hz.csv` (`calculate_coherence_matrix`); plot `path_params["figures_path"]/<event><suffix>_coherence.png/.pdf` |
 | Figures | `path_params["figures_path"]`. The seismic sections go to `Seismic_Plots/` inside it, and the file names carry the window suffix. The record sections write `<event>_record-section...eps/.pdf` and the event map `<event>_map.pdf/.png` |
 | Whale detections | `figures_path` (figure) and `csv_out_path` (CSV), see [Whale call detection](#whale-call-detection) |
 | Log | `DAS_processor_<YYYYmmdd_HHMMSS>.log` in the current folder, one per Python session. See [Logging and verbosity](#logging-and-verbosity) |
@@ -702,6 +727,7 @@ src/das_processor/
     maps.py            event location map (cartopy)
     su.py              Seismic Unix and SEG-Y files (write_su, read_su, write_segy, read_segy)
     nsd.py             noise spectral density (compute_nsd, write_nsd, read_nsd, plot_nsd)
+    coherence.py       coherence matrix between channels (compute, write, read, plot)
     convert.py         converts older sources.py files (das-processor convert-sources)
     stationxml.py      StationXML creation
     filters.py         decimation and anti-alias filters
@@ -727,6 +753,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.4** (December 2026)
+
+- `calculate_coherence_matrix` and `plot_coherence_matrix`: band-averaged magnitude-squared coherence between all pairs of channels. New `path_params["coherence_path"]`.
 
 **0.4.3** (December 2026)
 

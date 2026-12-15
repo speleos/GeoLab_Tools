@@ -1,6 +1,6 @@
 # Tests
 
-379 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+386 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
 `src/`, so they are not installed with the package (they are included in the source
 distribution).
 
@@ -33,6 +33,7 @@ are simply not used by the tests (see below).
 | `test_su.py` | 15 | Seismic Unix and SEG-Y: header byte offsets (SU's `segy.h`, SEG-Y rev 1 binary header), both SU byte orders, the SEG-Y file layout, limits, and every header word `dfdas_to_su` sets |
 | `test_normalize.py` | 4 | `normalize_traces`: RMS and standard deviation per channel (as pandas), dead and NaN traces, unknown strategy, metadata kept |
 | `test_nsd.py` | 11 | noise spectral density: level of white noise, a tone at its frequency, files and metadata, globs, channel-range sets (step, NaN channels, empty sets), tables without files, the plot from files, tables or both |
+| `test_coherence.py` | 7 | coherence matrix: a pair equals `scipy.signal.coherence` averaged over the band, filtered copies and independent noise, dead channels, errors, channel selection, files and the plot |
 | `test_stationxml.py` | 15 | response stages, shared objects, decimation stages, error cases |
 | `test_api.py` | 15 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on, and source-level checks that every `self.<name>` is defined and every call matches its definition |
 | `test_config.py` | 14 | `das-processor init`, template loading (and that the template events validate), whale templates, what the wheel will contain |

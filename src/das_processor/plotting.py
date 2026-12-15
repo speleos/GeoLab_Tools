@@ -32,6 +32,7 @@ from obspy.taup import TauPyModel
 # --- Local -------------------------------------------------------------------
 from .coords import get_earthquake, get_travel_times
 from .maps import plot_event_map
+from . import coherence as _coherence
 from . import nsd as _nsd
 
 logger = logging.getLogger(__name__)
@@ -364,6 +365,36 @@ class PlottingMixin:
         fig = _nsd.plot_nsd(nsd, labels=labels, statistic=statistic, band=band,
                             filename=filename, title=title, xlim=xlim, ylim=ylim, show=show)
         logger.info(f"NSD plot saved to {filename}.png/.pdf")
+        return fig
+
+    def plot_coherence_matrix(self, matrix=None, filename=None, title=None, distance=True,
+                              cmap="viridis", event=None, suffix="", show=True):
+        """Plot a coherence matrix (from ``calculate_coherence_matrix``).
+
+        Args:
+            matrix: The DataFrame ``calculate_coherence_matrix`` returns, or the path of
+                a matrix file (default: the last calculation).
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_coherence``); PNG and PDF are written.
+            title: Default: the event and the frequency band.
+            distance: Label the axes with the cable distance (km) instead of channels.
+            cmap: Colour map.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there is no matrix.
+        """
+        matrix = self.coherence_matrix if matrix is None else matrix
+        if matrix is None:
+            logger.warning("No coherence matrix to plot: run calculate_coherence_matrix().")
+            return None
+        if filename is None:
+            event = event or self.event or "coherence"
+            folder = self.path_params.get("figures_path") or "./"
+            filename = os.path.join(folder, f"{str(event).replace(' ', '_')}{suffix}_coherence")
+        fig = _coherence.plot_coherence_matrix(matrix, filename=filename, title=title,
+                                               distance=distance, cmap=cmap, show=show)
+        logger.info(f"Coherence matrix plot saved to {filename}.png/.pdf")
         return fig
 
     def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r'):
