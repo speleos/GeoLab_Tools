@@ -74,7 +74,14 @@ logger = logging.getLogger(__name__)
 
 
 def create_global_params(defaults: Any, sources: Any, exec_params: dict[str, Any]) -> dict[str, Any]:
-    """Constructs and returns the global configuration dictionary."""
+    """Constructs and returns the global configuration dictionary.
+
+    When ``sources`` is the module imported from a ``sources.py`` file in an outdated
+    layout, the file is converted first (with a warning and a backup, see
+    ``convert.update_sources``) and the converted events are used; the module's
+    ``sources`` is replaced by them too.
+    """
+    _refresh_sources(sources)
     return {
         "freq_params": defaults.freq_params,
         "exec_params": exec_params,
@@ -87,6 +94,18 @@ def create_global_params(defaults: Any, sources: Any, exec_params: dict[str, Any
         "acquisition_params": defaults.acquisition_params,
         "clock_offset": defaults.clock_offset,
     }
+
+def _refresh_sources(sources: Any) -> None:
+    """Update the ``sources.py`` behind an imported module, and reload its events."""
+    path = getattr(sources, "__file__", None)
+    if not path or Path(path).suffix != ".py":
+        return
+    from .config import load_module
+    from .convert import update_sources
+    result = update_sources(path)
+    if result is not None and result.modified:
+        sources.sources = load_module(path, "user_sources").sources
+
 
 # Event modes. "load" (the default) cuts the window and loads it into the processor.
 LOAD_MODE = "load"

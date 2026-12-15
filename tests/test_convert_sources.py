@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from _support import package
+from _support import LogCapture, package
 
 pkg = package()
 from importlib import import_module  # noqa: E402
@@ -225,6 +225,91 @@ class Files(unittest.TestCase):
         self.path.write_text("sources = (\n")
         code, _, err = self.run_cli(str(self.path))
         self.assertEqual(code, 1)
+
+
+class UpdateSources(unittest.TestCase):
+    """update_sources: outdated files are converted in place, with a warning and a backup."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.path = self.dir / "sources.py"
+
+    def update(self, *args, **kwargs):
+        with LogCapture() as logs, redirect_stdout(io.StringIO()):
+            result = conv.update_sources(*args, **kwargs)
+        self.logs = logs
+        return result
+
+    def test_an_outdated_file_is_converted_with_a_warning_and_a_backup(self):
+        self.path.write_text(OLD)
+        result = self.update(self.path)
+        self.assertTrue(result.modified)
+        self.assertEqual(self.path.read_text(), conv.convert_sources_text(OLD).text)
+        self.assertEqual((self.dir / "sources.py.bak").read_text(), OLD)
+        self.assertTrue(self.logs.has("outdated layout", "WARNING"))
+        self.assertTrue(self.logs.has("sources.py.bak", "WARNING"))
+
+    def test_an_up_to_date_file_is_left_alone(self):
+        new = conv.convert_sources_text(OLD).text
+        self.path.write_text(new)
+        result = self.update(self.path)
+        self.assertFalse(result.modified)
+        self.assertEqual(self.path.read_text(), new)
+        self.assertFalse((self.dir / "sources.py.bak").exists())
+        self.assertFalse(self.logs.has("outdated", "WARNING"))
+
+    def test_an_earlier_backup_is_never_overwritten(self):
+        (self.dir / "sources.py.bak").write_text("# earlier backup\n")
+        self.path.write_text(OLD)
+        self.update(self.path)
+        self.assertEqual((self.dir / "sources.py.bak").read_text(), "# earlier backup\n")
+        stamped = sorted(self.dir.glob("sources.py.*.bak"))
+        self.assertEqual(len(stamped), 1)
+        self.assertEqual(stamped[0].read_text(), OLD)
+
+    def test_backup_false_keeps_no_copy(self):
+        self.path.write_text(OLD)
+        self.update(self.path, backup=False)
+        self.assertEqual(list(self.dir.glob("*.bak")), [])
+
+    def test_missing_and_unreadable_files_are_not_touched(self):
+        self.assertIsNone(self.update(self.dir / "missing.py"))
+        self.path.write_text("sources = {  # broken\n")
+        self.assertIsNone(self.update(self.path))
+        self.assertEqual(self.path.read_text(), "sources = {  # broken\n")
+        self.assertTrue(self.logs.has("Could not check", "WARNING"))
+
+    def test_load_config_updates_an_outdated_sources_py(self):
+        with redirect_stdout(io.StringIO()):
+            pkg.config.init_config(self.dir)
+        self.path.write_text(OLD)
+        with LogCapture() as logs, redirect_stdout(io.StringIO()):
+            _, sources = pkg.config.load_config(self.dir)
+        self.assertTrue(logs.has("outdated layout", "WARNING"))
+        self.assertIn("earthquake", sources.sources["EQ"])
+        self.assertTrue((self.dir / "sources.py.bak").exists())
+
+    def test_create_global_params_updates_the_imported_module(self):
+        self.path.write_text(OLD)
+        module = pkg.config.load_module(self.path, "old_sources")   # loaded before the update
+        self.assertNotIn("earthquake", module.sources["EQ"])
+        defaults = type("D", (), dict.fromkeys(
+            ("freq_params", "path_params", "trace_header", "channel_ranges", "offset_ranges",
+             "station_coordinates", "acquisition_params", "clock_offset"), {}))
+        with LogCapture() as logs, redirect_stdout(io.StringIO()):
+            params = dp.create_global_params(defaults, module, {})
+        self.assertTrue(logs.has("outdated layout", "WARNING"))
+        self.assertIn("earthquake", params["sources"]["EQ"])
+        self.assertIs(module.sources, params["sources"])
+
+    def test_plain_dicts_and_modules_without_a_file_are_accepted(self):
+        sources = type("S", (), {"sources": {"A": {}}})
+        defaults = type("D", (), dict.fromkeys(
+            ("freq_params", "path_params", "trace_header", "channel_ranges", "offset_ranges",
+             "station_coordinates", "acquisition_params", "clock_offset"), {}))
+        self.assertEqual(dp.create_global_params(defaults, sources, {})["sources"], {"A": {}})
 
 
 if __name__ == "__main__":

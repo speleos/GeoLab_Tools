@@ -182,6 +182,22 @@ What the conversion does:
 
 The file is edited in place as text: comments, spacing and all other fields stay as they were, and a comment that sat on a moved field's line is kept on the `earthquake` line. Before writing, the tool checks that the new file parses and holds exactly the converted events. A file that needs no change is not rewritten, so running it twice is safe.
 
+#### Automatic update
+
+You usually do not need to run the tool yourself. `load_config()` and `create_global_params(defaults, sources, exec_params)` check the `sources.py` they are given (for `create_global_params`, the file behind the imported `sources` module). If it uses an outdated layout, it is converted in place and a warning lists the changes:
+
+```
+WARNING: sources.py used an outdated layout and was updated to the current one. The original is saved as sources.py.bak.
+WARNING:   'EQ': removed "mode": "seismic"; latitude, longitude, depth, magnitude, local moved into "earthquake"; removed "type": 'seismic'; operation plot_spectrogram -> plot_channel_spectrogram (freq_type -> band)
+```
+
+The run then goes on with the converted events, and the imported module's `sources` is replaced by them. If `sources.py.bak` already exists, the backup is time-stamped (`sources.py.20261215-103000.bak`), so an earlier backup is never overwritten. A file that cannot be checked (a syntax error, or `sources` built by code rather than written as a `{...}` literal) is left alone, with a warning. To do the same check from Python:
+
+```python
+from das_processor import update_sources
+update_sources("sources.py")          # backup=False keeps no copy; returns the Conversion, or None
+```
+
 It does not guess. These cases are listed under "Left unchanged" and need a decision:
 
 - an event with `type: "seismic"` but not all four fields;
@@ -829,7 +845,7 @@ The package installs one command, `das-processor`:
 
 ## Troubleshooting
 
-**Warnings "type 'seismic' with top-level coordinates is deprecated" or "mode 'seismic' is deprecated"**: the `sources.py` predates version 0.4.0. Run `das-processor convert-sources sources.py`.
+**Warnings "type 'seismic' with top-level coordinates is deprecated" or "mode 'seismic' is deprecated"**: the `sources.py` predates version 0.4.0. Run `das-processor convert-sources sources.py` (since 0.4.12, `load_config` and `create_global_params` do this automatically).
 
 **Warning "Method plot_spectrogram not found in DASProcessor"**: `plot_spectrogram` was removed in 0.4.11. Run `das-processor convert-sources sources.py` to switch the steps to `plot_channel_spectrogram`.
 
@@ -895,6 +911,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.12** (December 2026)
+
+- An outdated `sources.py` is updated automatically: `load_config` and `create_global_params` convert it in place, print a warning with the changes and keep a backup (`sources.py.bak`, time-stamped if one exists). `update_sources` does the same on request.
 
 **0.4.11** (December 2026)
 

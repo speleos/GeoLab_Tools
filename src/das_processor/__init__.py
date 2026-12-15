@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = version("das-processor")
 except PackageNotFoundError:  # running from a source tree without installing
-    __version__ = "0.4.11"
+    __version__ = "0.4.12"
 
 from .config import init_config, init_whale_templates, load_config
 
@@ -70,7 +70,7 @@ _EXPORTS = {
         "compute_coherence_matrix", "plot_coherence_matrix", "read_coherence", "write_coherence",
         "compute_coherence_spectrum", "plot_coherence_spectrum",
     ),
-    ".convert": ("convert_sources",),
+    ".convert": ("convert_sources", "update_sources"),
     ".stationxml": ("station_xml_creation",),
     ".filters": ("get_cheby2_coeffs", "zerophase_chebyshev_lowpass_filter"),
     ".s3": ("get_data_from_S3",),
@@ -117,7 +117,7 @@ if TYPE_CHECKING:  # for editors and type checkers; never executed
         validate_source_channel_ranges,
         validate_sources,
     )
-    from .convert import convert_sources
+    from .convert import convert_sources, update_sources
     from .filters import get_cheby2_coeffs, zerophase_chebyshev_lowpass_filter
     from .maps import plot_event_map
     from .nsd import compute_nsd, plot_nsd, read_nsd, write_nsd

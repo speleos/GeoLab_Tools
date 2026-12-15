@@ -115,6 +115,9 @@ def load_module(path, name):
 def load_config(config_dir="."):
     """Load ``defaults.py`` and ``sources.py`` from ``config_dir``.
 
+    An outdated ``sources.py`` is first converted to the current layout, with a
+    warning and a backup (see ``das_processor.convert.update_sources``).
+
     Returns
     -------
     tuple
@@ -122,5 +125,7 @@ def load_config(config_dir="."):
     """
     config_dir = Path(config_dir)
     defaults = load_module(config_dir / "defaults.py", "user_defaults")
+    from .convert import update_sources
+    update_sources(config_dir / "sources.py")
     sources = load_module(config_dir / "sources.py", "user_sources")
     return defaults, sources

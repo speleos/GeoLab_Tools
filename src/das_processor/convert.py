@@ -29,15 +29,23 @@ on an event that is not an earthquake) are reported and left as they are.
 
 Command line: ``das-processor convert-sources sources.py`` (see ``--help``).
 Python: ``convert_sources("sources.py")``.
+
+``update_sources`` does the same automatically: ``load_config`` and
+``create_global_params`` call it, so an outdated ``sources.py`` is converted (with a
+warning and a backup) the first time it is used.
 """
 from __future__ import annotations
 
 import ast
+import datetime
 import difflib
+import logging
 import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 EARTHQUAKE_FIELDS = ("latitude", "longitude", "depth", "magnitude")
 #: Renamed process-chain operations: old name -> (new name, {old param: new param})
@@ -360,6 +368,64 @@ def convert_sources(path, output=None, dry_run=False, backup=True) -> Conversion
     if target.resolve() == path.resolve() and backup:
         shutil.copy2(path, path.with_name(path.name + ".bak"))
     target.write_text(result.text, encoding="utf-8")
+    return result
+
+
+def backup_path(path) -> Path:
+    """Where to keep the original of ``path``: ``<path>.bak``, or, when that file already
+    exists, ``<path>.<YYYYmmdd-HHMMSS>.bak``, so an earlier backup is never overwritten."""
+    path = Path(path)
+    target = path.with_name(path.name + ".bak")
+    if target.exists():
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = path.with_name(f"{path.name}.{stamp}.bak")
+        n = 1
+        while target.exists():
+            target = path.with_name(f"{path.name}.{stamp}-{n}.bak")
+            n += 1
+    return target
+
+
+def update_sources(path="sources.py", backup=True) -> Conversion | None:
+    """Check whether the ``sources.py`` at ``path`` uses an outdated layout and, if so,
+    convert it in place, with a warning.
+
+    The original is kept as ``<path>.bak`` (or a time-stamped ``.bak`` when one already
+    exists, see ``backup_path``). A file that is up to date is left untouched. A file that
+    cannot be checked (missing, not valid Python, no ``sources = {...}`` literal) is not
+    changed: a warning says why, and None is returned.
+
+    Returns the Conversion (``.modified`` tells whether the file was rewritten).
+    """
+    from ._log import _ensure_console_handler
+
+    path = Path(path)
+    if not path.is_file():
+        return None
+    _ensure_console_handler()
+    try:
+        text = path.read_text(encoding="utf-8")
+        result = convert_sources_text(text)
+    except (SyntaxError, ValueError, RuntimeError) as error:
+        logger.warning(f"Could not check whether {path} is up to date ({error}); it was not changed.")
+        return None
+    if not result.modified:
+        for warning in result.warnings:
+            logger.warning(f"{path}: {warning} (check this by hand)")
+        return result
+
+    saved = None
+    if backup:
+        saved = backup_path(path)
+        shutil.copy2(path, saved)
+    path.write_text(result.text, encoding="utf-8")
+
+    kept = f" The original is saved as {saved}." if saved else ""
+    logger.warning(f"{path} used an outdated layout and was updated to the current one.{kept}")
+    for line in result.changed:
+        logger.warning(f"  {line}")
+    for warning in result.warnings:
+        logger.warning(f"{path}: {warning} (check this by hand)")
     return result
 
 
