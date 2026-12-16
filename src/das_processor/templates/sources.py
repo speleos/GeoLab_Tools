@@ -64,6 +64,23 @@ sources={
 		]
 	},
 
+"WHALES": # baleen whale calls: band-passed envelope peaks confirmed against a call template
+          # the template (FIN_100Hz.txt for "fin") must be in the folder you run from: init_whale_templates()
+          # copies the bundled ones (a first run without it copies them too, then stops with an error)
+	{"start_time": '2026-04-13 06:00:00.0', "type": 'whales',
+	"window_in": 0, "window_duration": 600, "GPS": True, "channel_ranges": 'mseed_A',
+	'process_chain':[
+		{"operation":'decimate_dfdas', "params":{"factors": [10]}},  # keep the rate well above 2 x 40 Hz
+		{"operation":'detect_whales', "params":{"species": 'fin',  # or 'blue', 'humpback', 'sei', 'minke'
+		                                        "detection_mode": 'auto',  # strongest channel; 'single' with
+		                                                                   # "channel_idx", or 'all' (slow)
+		                                        "detection": {"band_detect": [15, 25], "thresh": 4.5,
+		                                                      "corr_thresh": 0.15},
+		                                        "spectrogram": {"fmin": 10, "fmax": 40}}},
+		# figure in figures_path, detections in csv_out_path/<event>_whale-detections.csv
+		]
+	},
+
 "EXTERNAL_CORRELATION": # correlates DAS channels with an external record (hydrophone, seismometer, ...)
                         # and finds the channel that matches it best; the external file must cover the window
 	{"start_time": '2026-04-13 08:30:00.0',

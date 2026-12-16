@@ -928,6 +928,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.23** (December 2026)
+
+- The `sources.py` template has a new example event, `WHALES`: fin whale calls with `detect_whales` (automatic channel choice, 15-25 Hz detection band) after decimation. The call template must be in the working folder (`init_whale_templates()`).
+
 **0.4.22** (December 2026)
 
 - The `sources.py` template now uses every analysis added in 0.4.x: `EQ_20260413` also writes the record as Seismic Unix and SEG-Y (`dfdas_to_su`), and a new `NOISE` event calculates and plots the noise spectral density (`calculate_nsd`, `plot_nsd`), then normalises the traces (`normalize_traces`) and plots their spectrograms.
