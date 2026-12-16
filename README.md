@@ -121,7 +121,7 @@ Defines one dictionary called `sources`, with one entry per event. See the next 
 | `DELETE_RAW` | delete_data | Lists the raw files of an interval (a dry run) |
 | `SUBSET` | load | `extract_channel_subset` of an `offset_ranges` entry, saved as HDF5 (`save_dfdas_file`) and CSV (`dfdas_to_csv`) |
 
-Some steps change the data in place (`decimate_dfdas`, `bandpass_filter`, `normalize_traces`, `fk_filter`, `extract_channel_subset`), so the steps after them see the changed data; and a step that fails stops the rest of its event. That is why normalisation, the f-k filter and the steps that need files of your own (whale templates, an external record) sit in events of their own or at the end of a chain.
+Some steps change the data in place (`decimate_dfdas`, `decimate_channels`, `bandpass_filter`, `normalize_traces`, `fk_filter`, `extract_channel_subset`), so the steps after them see the changed data; and a step that fails stops the rest of its event. That is why normalisation, the f-k filter and the steps that need files of your own (whale templates, an external record) sit in events of their own or at the end of a chain.
 
 ## Defining an event with processing steps
 
@@ -244,6 +244,7 @@ Commonly used operations:
 | Operation | Main arguments | What it does |
 |---|---|---|
 | `decimate_dfdas` | `factors` (list, e.g. `[2]` or `[5, 2]`) | Anti-aliased decimation of `dfdas`. Without `factors`, uses `freq_params["decimation_factor"]` |
+| `decimate_channels` | `factor` (2), `first` | Spatial decimation: keeps one trace in `factor` of `dfdas`, in place, from the first loaded channel or the channel number `first`. The channel numbers and `dx` are kept; traces are selected without a spatial filter, so slow waves can alias |
 | `bandpass_filter` | `freqmin`, `freqmax`, `order` (4), `taper` (0.05) | Zero-phase Butterworth band-pass of `dfdas`, in place (one corner: a high- or low-pass); channels with NaN are left unchanged; the filter is recorded in `dfdas.meta["filters"]` |
 | `normalize_traces` | `normalization_strategy` (`"rms"`, default, or `"std"`) | Divides every channel by its own RMS or standard deviation (NaNs ignored); all-zero or all-NaN channels are left unchanged. The data become dimensionless, so export float, not int32, MiniSEED afterwards |
 | `calculate_nsd` | `channel_range`, `segment_s` (10), `overlap` (0.5), `window` (`"hann"`), `percentiles` (`[10, 90]`), `output_dir`, `write` (True) | Noise spectral density per channel set, one file per set; returns the files (the tables with `write=False`); see [Noise spectral density](#noise-spectral-density) |
@@ -1027,6 +1028,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.39** (December 2026)
+
+- New process-chain step `decimate_channels` (`factor`, `first`): spatial decimation that keeps every n-th trace of `dfdas`. The channel numbers and `meta["dx"]` are kept, so distances, `cross_correlate`'s reference and the f-k filter's trace spacing stay right; `meta["channel_decimation"]` records the total factor. Example and figure in [docs/examples.md](docs/examples.md#decimate_channels).
 
 **0.4.38** (December 2026)
 

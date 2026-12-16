@@ -2593,6 +2593,56 @@ class DASProcessor(PlottingMixin):
         return self.dfdas
             
 
+    def decimate_channels(self, factor=2, first=None):
+        """Spatial decimation: keep every ``factor``-th trace (column) of ``self.dfdas``,
+        in place.
+
+        Traces are only selected, not filtered: energy with a wavelength shorter than
+        twice the new trace spacing is aliased (e.g. a 300 m/s wave above
+        300 / (2 x spacing) Hz). Remove it first, with ``fk_filter`` or
+        ``bandpass_filter``, if that matters.
+
+        Args:
+            factor: Keep one trace in ``factor`` (an integer, 1 or more).
+            first: Fibre channel number (a dfdas column) of the first trace kept; the
+                nearest loaded channel, with a warning, if it is not loaded. Default:
+                the first loaded channel.
+
+        The column labels (fibre channel numbers) and ``meta["dx"]`` are kept, so
+        distances stay right; ``meta["channel_decimation"]`` records the product of all
+        factors applied. The cached MiniSEED stream is cleared.
+
+        Returns the decimated DataFrame, or False when no data is loaded.
+        """
+        if self.dfdas is None:
+            logger.warning("No data loaded.")
+            return False
+        if isinstance(factor, bool) or int(factor) != factor or factor < 1:
+            raise ValueError(f"decimate_channels: factor must be an integer of 1 or more, got {factor!r}")
+        factor = int(factor)
+
+        columns = self.dfdas.columns
+        start = 0
+        if first is not None:
+            values = np.asarray(columns, dtype=float)
+            start = int(np.argmin(np.abs(values - first)))
+            if values[start] != first:
+                logger.warning(f"Channel {first:g} is not loaded: starting from the nearest "
+                               f"channel, {columns[start]}.")
+        nx_in = len(columns)
+        kept = self.dfdas.iloc[:, start::factor]
+
+        meta = self.dfdas.meta.copy()
+        meta["channel_decimation"] = int(meta.get("channel_decimation") or 1) * factor
+        self.dfdas = DASDataFrame(kept.to_numpy(), index=kept.index, columns=kept.columns, meta=meta)
+        self.dfdas_offsets = self.dfdas.columns.to_numpy()
+        self.mseed_stream = None              # the cached stream no longer matches the data
+
+        spacing = f"; trace spacing {self._trace_spacing():g} m" if len(self.dfdas.columns) > 1 else ""
+        logger.info(f"Kept one channel in {factor}, from {columns[start]}: {nx_in} -> "
+                    f"{len(self.dfdas.columns)} channels{spacing}.")
+        return self.dfdas
+
     def calculate_hilbert_envelope(self, params=None):
         """Envelope of every channel: the magnitude of the analytic signal (Hilbert
         transform along time), divided by the channel's median envelope, so a value of
@@ -2752,7 +2802,7 @@ class DASProcessor(PlottingMixin):
         step = float(np.median(np.abs(steps)))
         if not np.allclose(np.abs(steps), step):
             logger.warning(f"The channels are not evenly spaced (steps {np.abs(steps).min():g} to "
-                           f"{np.abs(steps).max():g}): the f-k filter assumes the median step, {step:g}.")
+                           f"{np.abs(steps).max():g}): the median step, {step:g}, is used.")
         return dx * step
 
     def fk_filter(self, vmin=1400, vmax=None, sigma=(10, 10), taper=None,

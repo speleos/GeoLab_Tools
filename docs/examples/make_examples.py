@@ -185,6 +185,7 @@ EXAMPLES = {
     "normalize": ([DECIMATE, {"operation": "normalize_traces",
                               "params": {"normalization_strategy": "rms"}}], {}, "compare"),
     "fk": ([DECIMATE, {"operation": "fk_filter", "params": {"vmin": 1400, "taper": 0.1}}], {}, "compare"),
+    "decimate_channels": ([DECIMATE, {"operation": "decimate_channels", "params": {"factor": 4}}], {}, "compare"),
     "subset": ([{"operation": "extract_channel_subset", "params": {"offset_range_key": "31-33 km"}}], {}, "subset"),
     "channel_map": ([{"operation": "extract_channel_subset", "params": {"offset_range_key": "every 10"}}],
                     {"FIGURES/*_channel_map.png": "plot_channel_map.png"}, None),
@@ -402,9 +403,10 @@ def run(name, t, data):
             made.append(image)
         if extra == "compare":
             title = {"bandpass": "bandpass_filter 2-10 Hz", "normalize": "normalize_traces (rms)",
-                     "fk": "fk_filter, vmin 1400 m/s"}[name]
+                     "fk": "fk_filter, vmin 1400 m/s",
+                     "decimate_channels": "decimate_channels, factor 4"}[name]
             image = {"bandpass": "bandpass_filter.png", "normalize": "normalize_traces.png",
-                     "fk": "fk_filter.png"}[name]
+                     "fk": "fk_filter.png", "decimate_channels": "decimate_channels.png"}[name]
             _compare(before, p.dfdas, title, os.path.join(IMAGES, image))
             made.append(image)
         elif extra:

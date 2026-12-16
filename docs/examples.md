@@ -7,7 +7,7 @@ The figures are made from **synthetic data** by [`examples/make_examples.py`](ex
 ## Contents
 
 1. [The synthetic event](#the-synthetic-event)
-2. [Preparing the data](#preparing-the-data): `decimate_dfdas`, `extract_channel_subset`, `bandpass_filter`, `fk_filter`, `normalize_traces`
+2. [Preparing the data](#preparing-the-data): `decimate_dfdas`, `decimate_channels`, `extract_channel_subset`, `bandpass_filter`, `fk_filter`, `normalize_traces`
 3. [Record sections](#record-sections): `plot_seismic_section`, `plot_seismic_2d`, `plot_seismic_zoom`, `plot_seismic_enhanced`, `plot_record_sections`
 4. [Spectra](#spectra): `plot_channel_spectrogram`, `plot_channels_spectrogram`, `calculate_nsd`, `plot_nsd`
 5. [Coherence and correlation](#coherence-and-correlation): `calculate_coherence_matrix`, `plot_coherence_matrix`, `calculate_coherence_spectrum`, `plot_coherence_spectrum`, `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines`, `calculate_autocorrelation`, `plot_autocorrelation`, `correlate_external`, `plot_external_correlation`
@@ -64,6 +64,21 @@ Anti-aliased decimation by the product of `factors`; without `factors`, `freq_pa
 before: 30000 samples x 300 channels, dt = 0.002 s
 after:  6000 samples x 300 channels, dt = 0.01 s
 ```
+
+### `decimate_channels`
+
+Spatial decimation: keeps one trace (column) in `factor`, starting from the first loaded channel or from the channel number `first`. The column labels (fibre channel numbers) and `meta["dx"]` are kept, so distances stay right, and later steps such as `fk_filter` use the new trace spacing. `meta["channel_decimation"]` records the product of the factors applied.
+
+```python
+"process_chain": [
+    {"operation": "decimate_dfdas", "params": {"factors": [5]}},
+    {"operation": "decimate_channels", "params": {"factor": 4}},
+],
+```
+
+![decimate_channels](images/examples/decimate_channels.png)
+
+The 300 channels become 75 (30000, 30080, ... 35920), and the trace spacing goes from 20.4 m to 81.7 m. The traces are only selected, not filtered: a wave whose wavelength is shorter than twice the new spacing is aliased. Here the 300 m/s wave is aliased above about 1.8 Hz (300 m/s / (2 × 81.7 m)), which is why it looks blocky; the earthquake and the whale calls cross the cable fast and are not affected. To avoid aliasing, remove the slow waves first with `fk_filter`, or lower the frequencies with `bandpass_filter`.
 
 ### `extract_channel_subset`
 
@@ -402,7 +417,7 @@ The envelope of every channel (the amplitude of the analytic signal), divided by
 
 ![plot_hilbert_envelope](images/examples/plot_hilbert_envelope.png)
 
-The P, S and T phases stand out after the slow wave has been removed. Their envelopes are up to 50 times the channel median, so this example uses a wider colour range than the default 0.7-2, which suits weaker signals such as whale calls. The grey patches rising from 5 s at 31 km to 25 s at 36.5 km are what is left of the slow wave: with 20.4 m between traces it is spatially aliased above about 7 Hz (300 m/s / (2 × 20.4 m)), and its aliased energy has a high apparent velocity, which the filter keeps. File: `<figures_path>/Envelopes/env_<event>.png` and `.pdf`.
+The P, S and T phases stand out after the slow wave has been removed. Their envelopes are up to 50 times the channel median, so this example uses a wider colour range than the default 0.7-2, which suits weaker signals such as whale calls. The grey patches rising from 5 s at 31 km to 25 s at 36.5 km are what is left of the slow wave: with 20.4 m between traces it is spatially aliased above about 7 Hz (300 m/s / (2 × 20.4 m)), and its aliased energy has a high apparent velocity, which the filter keeps. Keeping fewer traces (`decimate_channels`) lowers that limit further. File: `<figures_path>/Envelopes/env_<event>.png` and `.pdf`.
 
 ### `detect_whales`
 
