@@ -1,0 +1,2 @@
+before: 300 channels, 30000-35980
+after:  101 channels, 31000-33000 (31.66-33.70 km)

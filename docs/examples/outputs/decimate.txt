@@ -1,0 +1,2 @@
+before: 30000 samples x 300 channels, dt = 0.002 s
+after:  6000 samples x 300 channels, dt = 0.01 s

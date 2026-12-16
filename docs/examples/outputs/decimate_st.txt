@@ -1,0 +1,7 @@
+300 Trace(s) in Stream:
+XX.30639..HSF | 2026-04-13T08:30:00.000000Z - 2026-04-13T08:30:59.950000Z | 20.0 Hz, 1200 samples
+...
+(298 other traces)
+...
+XX.36746..HSF | 2026-04-13T08:30:00.000000Z - 2026-04-13T08:30:59.950000Z | 20.0 Hz, 1200 samples
+[Use "print(Stream.__str__(extended=True))" to print all Traces]

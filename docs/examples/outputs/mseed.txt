@@ -1,0 +1,9 @@
+300 Trace(s) in Stream:
+XX.30639..HSF | 2026-04-13T08:30:00.000000Z - 2026-04-13T08:30:59.990000Z | 100.0 Hz, 6000 samples
+...
+(298 other traces)
+...
+XX.36746..HSF | 2026-04-13T08:30:00.000000Z - 2026-04-13T08:30:59.990000Z | 100.0 Hz, 6000 samples
+[Use "print(Stream.__str__(extended=True))" to print all Traces]
+COORDS/roi_chan_lat_long_depth_dist.csv  (0.0 MB)
+MSEED/SYNTHETIC_100.0Hz.mseed  (14.7 MB)

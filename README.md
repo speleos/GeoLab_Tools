@@ -13,6 +13,7 @@ Work is organised around **events**. An event is a dictionary in `sources.py` th
 5. [Running events](#running-events)
 6. [Other event modes](#other-event-modes)
 7. [Processing without a process chain](#processing-without-a-process-chain)
+   - [Examples of every operation](docs/examples.md) (separate page, with figures)
 8. [Whale call detection](#whale-call-detection)
 9. [Output files and logs](#output-files-and-logs)
 10. [Logging and verbosity](#logging-and-verbosity)
@@ -275,7 +276,7 @@ Commonly used operations:
 | `plot_whale_envelope` | `cmap`, `vmin`, `vmax`, `log`, `mark_channel`, `filename`, `title` | The envelope image beside the spectrogram of the whale-detection channel, with the detections; see [Detections on the envelope](#detections-on-the-envelope) |
 | `download_waveform_data` | `station_code`, `starttime`, `endtime`, `network`, `channel`, ... | Download land-station waveforms from an EIDA node |
 
-Use `help(DASProcessor.<method>)` for the full list of arguments.
+Use `help(DASProcessor.<method>)` for the full list of arguments. **[docs/examples.md](docs/examples.md)** has an example of every operation: the steps, the figure or file it makes, and what to look for, from synthetic data.
 
 #### Record section options
 
@@ -1007,6 +1008,8 @@ src/das_processor/
     config.py, cli.py  the `das-processor` command and the configuration helpers
     templates/         defaults.py, sources.py and the bundled whale template
 tests/                 unit tests (not installed with the package)
+docs/examples.md       an example of every process-chain operation, with figures
+docs/examples/         make_examples.py, which makes those figures from synthetic data
 ```
 
 `das_processor.das_processor` re-exports the names that used to be defined there, so existing imports keep working. `import das_processor` loads each module on first use, so `das-processor init` works without obspy or matplotlib installed.
@@ -1023,6 +1026,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.32** (December 2026)
+
+- New page [docs/examples.md](docs/examples.md): an example of every process-chain operation, with its figure or output, made from a synthetic event (an earthquake, whale calls, a slow wave along the fibre, a tone, channel gains) by `docs/examples/make_examples.py`, which runs the chains shown. Figures that need real data (the event map, the land-station panel) are placeholders.
 
 **0.4.31** (December 2026)
 
