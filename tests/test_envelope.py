@@ -149,6 +149,49 @@ class BandPass(unittest.TestCase):
         env = p.calculate_hilbert_envelope()
         self.assertAlmostEqual(env[100].to_numpy().argmax() / 100.0, 30.0, delta=0.05)
 
+    def test_fk_filter_and_band_pass_then_envelope(self):
+        """100 channels 10 m apart at 100 Hz: a fast 15 Hz wave (3000 m/s, at 10 s), a slow
+        15 Hz wave (500 m/s, at 20 s) and a fast 3 Hz wave (3000 m/s, at 30 s). The f-k filter
+        removes the slow one, the band-pass the 3 Hz one; together they keep only the first."""
+        waves = ((10, 3000, 15), (20, 500, 15), (30, 3000, 3))         # (time s, velocity m/s, Hz)
+
+        def processor():
+            frame = das_frame(n_ch=100, n_s=4000, dt_s=0.01, dx=10.0, first_channel=100,
+                              amplitude=0.01)
+            t = np.arange(4000) / 100.0
+            for i, ch in enumerate(frame.columns):
+                s = frame[ch].to_numpy().astype(float)
+                for t0, v, f in waves:
+                    tau = t - t0 - 10.0 * i / v
+                    s += np.exp(-(tau / 0.5) ** 2) * np.sin(2 * np.pi * f * tau)
+                frame[ch] = s.astype("f4")
+            p = dp.DASProcessor.__new__(dp.DASProcessor)
+            p.__dict__.update(exec_params={}, event="EV", dfdas=frame, hilbert_envelope=None,
+                              mseed_stream=None)
+            return p
+
+        def peaks(steps):
+            """Envelope peaks of the three waves on channel 150 (500 m along the cable)."""
+            p = processor()
+            with LogCapture():
+                if "fk" in steps:
+                    p.fk_filter(vmin=1400, taper=0.1)
+                if "bp" in steps:
+                    p.bandpass_filter(10, 30)
+                env = p.calculate_hilbert_envelope()[150].to_numpy()
+            at = [int(round((t0 + 500.0 / v) * 100)) for t0, v, _ in waves]
+            return np.array([env[i - 30:i + 30].max() for i in at]) / env.max(), env.argmax() / 100.0
+
+        fk, _ = peaks({"fk"})
+        bp, _ = peaks({"bp"})
+        both, t_max = peaks({"fk", "bp"})
+        self.assertGreater(fk[2], 0.2)                    # the f-k filter keeps the fast 3 Hz wave
+        self.assertGreater(bp[1], 0.5)                    # the band-pass keeps the slow 15 Hz wave
+        self.assertAlmostEqual(t_max, 10 + 500 / 3000, delta=0.1)
+        self.assertEqual(both[0], 1.0)
+        self.assertLess(both[1], 0.1)
+        self.assertLess(both[2], 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

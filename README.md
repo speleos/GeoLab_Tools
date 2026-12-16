@@ -111,6 +111,7 @@ Defines one dictionary called `sources`, with one entry per event. See the next 
 | `EQ_RECORD_SECTION` | load (earthquake) | Decimation; `plot_record_sections` with AGC and the T phase (and the location map); `plot_seismic_enhanced`, `plot_seismic_zoom`, `plot_seismic_2d`; then `fk_filter` and `plot_seismic_section` of the filtered data |
 | `EQ_FK_ENVELOPE` | load (earthquake) | Decimation; `fk_filter` (above 1400 m/s); `calculate_hilbert_envelope`; `plot_hilbert_envelope`. See [Envelope](#envelope) |
 | `EQ_BANDPASS_ENVELOPE` | load (earthquake) | Decimation; `bandpass_filter` (2-10 Hz); `calculate_hilbert_envelope`; `plot_hilbert_envelope` |
+| `EQ_FK_BANDPASS_ENVELOPE` | load (earthquake) | Decimation; `fk_filter` (above 1400 m/s); `bandpass_filter` (2-10 Hz); `calculate_hilbert_envelope`; `plot_hilbert_envelope` |
 | `cross_correlation` | load | Four hours, decimated by 100; `cross_correlate` against a reference channel, with the heatmap and line plots |
 | `DECIMATE_MSEED` | time_lapse | 13 days in one-day windows: decimation and one MiniSEED file per channel |
 | `S3 download` | s3_download | Downloads the raw files of an interval from S3 |
@@ -419,7 +420,21 @@ To select a frequency band instead, put `bandpass_filter` before the envelope, a
 ],
 ```
 
-`bandpass_filter` is a zero-phase Butterworth filter (`scipy.signal.sosfiltfilt`, so the effective order is twice `order`), applied after removing each channel's mean and tapering `taper` of the record at each end. With only `freqmin` it is a high-pass, with only `freqmax` a low-pass. It changes `DAS.dfdas`, so every later step of the chain sees the filtered data. The two filters can also be combined: `fk_filter` then `bandpass_filter` keeps one band of the fast waves.
+`bandpass_filter` is a zero-phase Butterworth filter (`scipy.signal.sosfiltfilt`, so the effective order is twice `order`), applied after removing each channel's mean and tapering `taper` of the record at each end. With only `freqmin` it is a high-pass, with only `freqmax` a low-pass. It changes `DAS.dfdas`, so every later step of the chain sees the filtered data.
+
+The two filters can be combined. In the template event `EQ_FK_BANDPASS_ENVELOPE`, `fk_filter` removes the waves slower than 1400 m/s, then `bandpass_filter` keeps the 2-10 Hz band of what is left, so the envelope shows only the fast waves in that band:
+
+```python
+"process_chain": [
+    {"operation": "decimate_dfdas", "params": {"factors": [5]}},
+    {"operation": "fk_filter", "params": {"vmin": 1400, "taper": 0.1}},
+    {"operation": "bandpass_filter", "params": {"freqmin": 2, "freqmax": 10, "order": 4, "taper": 0.05}},
+    {"operation": "calculate_hilbert_envelope", "params": {}},
+    {"operation": "plot_hilbert_envelope", "params": {"vmin": 0.7, "vmax": 2, "cmap": "Greys"}},
+],
+```
+
+Both filters are linear, so their order matters little: only the tapers at the edges of the record differ.
 
 #### Noise spectral density
 
@@ -980,6 +995,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.27** (December 2026)
+
+- New template event `EQ_FK_BANDPASS_ENVELOPE`: `fk_filter` (above 1400 m/s), `bandpass_filter` (2-10 Hz), `calculate_hilbert_envelope`, `plot_hilbert_envelope`.
 
 **0.4.26** (December 2026)
 

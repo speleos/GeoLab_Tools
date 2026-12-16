@@ -146,6 +146,21 @@ sources={
 		]
 	},
 
+"EQ_FK_BANDPASS_ENVELOPE": # an earthquake: f-k filtered and band-passed, then the envelope of every channel
+	{"start_time": '2026-04-13 08:30:00.0',  # origin time
+	"earthquake": {"latitude": 31.51, "longitude": -16.21, "depth": 10.0, "magnitude": 2.7},
+	"window_in": 10, "window_duration": 120, "GPS": True, "channel_ranges": 'seismic10',
+	'process_chain':[
+		{"operation":'decimate_dfdas', "params":{"factors": [5]}},
+		{"operation":'fk_filter', "params":{"vmin": 1400, "taper": 0.1}},  # removes the slow waves,
+		{"operation":'bandpass_filter', "params":{"freqmin": 2, "freqmax": 10,  # then keeps one band
+		                                          "order": 4, "taper": 0.05}},  # of the fast ones
+		{"operation":'calculate_hilbert_envelope', "params":{}},  # |Hilbert| of each channel / its median
+		{"operation":'plot_hilbert_envelope', "params":{"vmin": 0.7, "vmax": 2, "cmap": 'Greys'}},
+		# figure: <figures_path>/Envelopes/env_EQ_FK_BANDPASS_ENVELOPE.png and .pdf
+		]
+	},
+
 "cross_correlation": # performs cross-correlation between traces
 	{"start_time":'2026-04-12 08:30:00.0',
 	"window_in": 0, "GPS": True, "channel_ranges": 'cross_correlation',
