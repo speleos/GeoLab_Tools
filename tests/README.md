@@ -23,7 +23,7 @@ are simply not used by the tests (see below).
 | File | Tests | Covers |
 |---|---:|---|
 | `test_das_io.py` | 48 | `load_DAS_files` (values, joining files, sample/channel selection, every sensitivity mode, integration, spikes, column labels, errors), legacy-metadata repair, `find_DAS_files` on real directory trees |
-| `test_whale.py` | 47 | detector on synthetic data with planted calls (all modes), settings and input validation, template cache, report and figure handling, `detect_whales` chain step; `plot_whale_envelope` (detections on both panels, a later stream placed by absolute time, missing inputs) |
+| `test_whale.py` | 47 | detector on synthetic data with planted calls (all modes), settings and input validation, template cache, report and figure handling, `detect_whales` chain step; `plot_whale_envelope` (detections on both panels, colour bar and dB reference, a later stream placed by absolute time, missing inputs) |
 | `test_plotting.py` | 66 | numeric plot helpers, `plot_record_sections` (including where the phase curves are drawn, AGC, T phase, band-pass, GMT script and event map calls), `plot_seismic_section`, `plot_seismic_enhanced` |
 | `test_processor_methods.py` | 34 | the real `DASProcessor` with only file access replaced: decimation history, `load_event_data` (including the GPS header status), `calculate_trim_times`, `delete_event_data`, time-lapse windows loaded from or exported to HDF5 |
 | `test_process_events.py` | 28 | event modes, skipped events, S3 download, `run_process_chain` parameter injection, duplicate log lines, `validate_sources` and the checks before a run |

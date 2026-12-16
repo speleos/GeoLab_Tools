@@ -396,7 +396,7 @@ DAS.plot_channels_spectrogram(n_channels=6, band="whales", waveforms=True, strea
 
 `calculate_hilbert_envelope()` computes the envelope of every channel: the magnitude of its analytic signal (Hilbert transform along time), divided by the channel's median envelope. A value of 1 is then the channel's typical level and 2 twice it, so channels with different sensitivities or coupling can be compared, and arrivals stand out as they move along the cable. The result has the index and channels of `DAS.dfdas` and is kept in `DAS.hilbert_envelope`.
 
-`plot_hilbert_envelope()` draws it as an image, cable distance (km) against time (s) from the start of the record, on a logarithmic colour scale from `vmin` (0.7) to `vmax` (2) in `cmap` (`"Greys"`). The colours can also be set as `params` of `calculate_hilbert_envelope` or as `exec_params["envelope_cmap"]`, `["envelope_vmin"]` and `["envelope_vmax"]`. The figure goes to `<figures_path>/Envelopes/env_<event><suffix>.png` and `.pdf`.
+`plot_hilbert_envelope()` draws it as an image, cable distance (km) against time (s) from the start of the record, on a logarithmic colour scale from `vmin` (0.7) to `vmax` (2) in `cmap` (`"Greys"`). There is no colour bar: the values are ratios to each channel's median, so 1 is the channel's typical level and the scale is the same for every figure with the same `vmin` and `vmax`. The colours can also be set as `params` of `calculate_hilbert_envelope` or as `exec_params["envelope_cmap"]`, `["envelope_vmin"]` and `["envelope_vmax"]`. The figure goes to `<figures_path>/Envelopes/env_<event><suffix>.png` and `.pdf`.
 
 The envelope follows whatever energy is in the data, so filter first to look at one kind of wave. The template event `EQ_FK_ENVELOPE` removes waves slower than 1400 m/s along the cable with `fk_filter` (cable noise, slow surface and water waves) before the envelope:
 
@@ -870,6 +870,7 @@ The result of the last run is kept as `DAS.whale_result`.
 - A dotted blue line marks the spectrogram channel on the envelope (`mark_channel=False` hides it).
 - Detections are placed by their absolute time, so the stream may start later than the envelope.
 - `cmap`, `vmin`, `vmax` and `log` are the envelope colours, as for `plot_hilbert_envelope`; the spectrogram uses the `spectrogram` settings of `detect_whales`.
+- The envelope has no colour bar, as in `plot_hilbert_envelope`. The spectrogram's colour bar is the magnitude in dB re 1 data unit: `dfdas.meta["unit"]` (e.g. "dB re 1 rad"), counts for an integer stream, or "dB, normalized data" after `normalize_traces`. The colour range is `dr` dB below the 99.9th percentile.
 - The figure goes to `<figures_path>/Envelopes/env_whales_<event><suffix>.png` and `.pdf`.
 
 Filtering after `detect_whales` does not change the detections. `bandpass_filter` and `fk_filter` drop the stored stream, so a `detect_whales` after them converts the filtered data.
@@ -1022,6 +1023,11 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.29** (December 2026)
+
+- `plot_hilbert_envelope` and `plot_whale_envelope` draw the envelope without a colour bar (it is a ratio to the channel median).
+- The spectrogram colour bar of `plot_whale_envelope` gives the dB reference: dB re 1 data unit (`dfdas.meta["unit"]`, or counts for an integer stream).
 
 **0.4.28** (December 2026)
 

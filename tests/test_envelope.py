@@ -61,6 +61,7 @@ class Envelope(unittest.TestCase):
         self.assertEqual((bottom, top), (0, 40.0))
         self.assertEqual((ax.get_xlabel(), ax.get_ylabel()), ("Distance (km)", "Time (s)"))
         self.assertTrue(ax.get_title().startswith("EV 1\nStart time: 2026-01-01"))
+        self.assertEqual(len(fig.axes), 1, "no colour bar: the envelope is a ratio")
         self.assertEqual(sorted(os.path.basename(f) for f in glob.glob(os.path.join(self.tmp.name, "FIG", "Envelopes", "*"))),
                          ["env_EV_1.pdf", "env_EV_1.png"])
 

@@ -3030,8 +3030,10 @@ class DASProcessor(PlottingMixin):
             params=params, spectrogram=spec,
             report=False, plot=plot, save_path=save_path, show=show)
         traces = [st] if hasattr(st, "stats") else list(st)
-        for proc in result.processed:   # the DAS channel, for plot_whale_envelope
-            proc["channel"] = self._trace_channel(traces[proc["idx"]])
+        for proc in result.processed:   # the DAS channel and unit, for plot_whale_envelope
+            tr = traces[proc["idx"]]
+            proc["channel"] = self._trace_channel(tr)
+            proc["unit"] = self._data_unit(np.issubdtype(np.asarray(tr.data).dtype, np.integer))
         self.whale_result = result
         self.whale_figure = result.figure
 

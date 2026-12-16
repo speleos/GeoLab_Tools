@@ -853,12 +853,15 @@ class PlottingMixin:
                     start = start.tz_convert("UTC").tz_localize(None)
         if not np.isfinite(x).all():
             raise ValueError(f"channel {channel} has NaN or inf samples")
-        meta = dfdas.meta if dfdas is not None else {}
+        return x, fs, start, channel, trace_id, self._data_unit(integer)
+
+    def _data_unit(self, integer=False):
+        """The unit of the samples: "counts" for integer data, "normalized" after
+        normalization, else ``dfdas.meta["unit"]`` ("" when unknown)."""
         if integer:
-            unit = "counts"
-        else:
-            unit = "normalized" if meta.get("normalization") else str(meta.get("unit") or "").strip()
-        return x, fs, start, channel, trace_id, unit
+            return "counts"
+        meta = getattr(getattr(self, "dfdas", None), "meta", None) or {}
+        return "normalized" if meta.get("normalization") else str(meta.get("unit") or "").strip()
 
     def _spectrogram_band(self, band, fs, freqmin, freqmax, fmin, fmax):
         """Fill freqmin/freqmax/fmin/fmax from ``exec_params["spectrogram_freq_params"][band]``
@@ -989,11 +992,10 @@ class PlottingMixin:
         values, extent, start, cmap, norm = self._envelope_image(data, cmap, vmin, vmax, log)
 
         fig, ax = plt.subplots(figsize=(5, 7))
-        image = ax.imshow(values, aspect="auto", extent=extent, origin="lower", norm=norm,
-                          cmap=cmap, interpolation="nearest")
+        ax.imshow(values, aspect="auto", extent=extent, origin="lower", norm=norm,
+                  cmap=cmap, interpolation="nearest")
         ax.set_xlabel("Distance (km)")
         ax.set_ylabel("Time (s)")
-        fig.colorbar(image, ax=ax, label="Envelope / channel median", pad=0.02)
         event = event or self.event or "envelope"
         if title is None:
             title = f"{event}{suffix}\nStart time: {start}"
@@ -1032,6 +1034,10 @@ class PlottingMixin:
                 (when its distance is known).
             event, suffix: For the default file name and title.
             show: Call ``plt.show()``.
+
+        The envelope has no colour bar: it is a ratio to each channel's median, shown
+        between ``vmin`` and ``vmax``. The spectrogram's colour bar is the magnitude in dB
+        re 1 data unit (``dfdas.meta["unit"]``, or counts for an integer stream).
 
         Returns the figure, or None when the envelope or the detection result is missing.
         """
@@ -1073,8 +1079,8 @@ class PlottingMixin:
 
         fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(8, 7), sharey=True,
                                        gridspec_kw={"width_ratios": [1, 0.6], "wspace": 0.05})
-        image = ax0.imshow(values, aspect="auto", extent=extent, origin="lower", norm=norm,
-                           cmap=cmap, interpolation="nearest")
+        ax0.imshow(values, aspect="auto", extent=extent, origin="lower", norm=norm,
+                   cmap=cmap, interpolation="nearest")
         mesh = ax1.pcolormesh(f_edges, t_edges, sxx_db.T, shading="flat", cmap=spec.cmap,
                               vmin=s_min, vmax=s_max)
         if several:
@@ -1103,10 +1109,11 @@ class PlottingMixin:
         ax1.set_xlabel("Frequency (Hz)")
         ax1.set_title(f"Spectrogram, channel {proc.get('channel', proc['label'])}")
         ax1.tick_params(axis="y", left=True, right=True, labelleft=False, labelright=True)
-        fig.colorbar(image, ax=ax0, orientation="horizontal", pad=0.08, fraction=0.04,
-                     label="Envelope / channel median")
-        fig.colorbar(mesh, ax=ax1, orientation="horizontal", pad=0.08, fraction=0.04,
-                     label="Amplitude (dB)")
+        unit = proc.get("unit", self._data_unit())
+        label = {"": "Amplitude (dB)", "normalized": "Amplitude (dB, normalized data)"}.get(
+            unit, f"Amplitude (dB re 1 {unit})")
+        bar = ax1.inset_axes([0, -0.16, 1, 0.03])      # below the axis: both panels keep one height
+        fig.colorbar(mesh, cax=bar, orientation="horizontal", label=label)
         event = event or self.event or "envelope"
         if title is None:
             title = f"{event}{suffix}: {len(times)} whale detection(s)\nStart time: {start}"

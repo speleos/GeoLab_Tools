@@ -477,6 +477,21 @@ class EnvelopePlot(WhaleCase):
         self.assertIn(f"Spectrogram channel ({channel})", ax0.get_legend_handles_labels()[1])
         self.assertIn(f"channel {channel}", ax1.get_title())
         self.assertIn("EV 1", fig._suptitle.get_text())
+        self.assertIsNone(ax0.images[0].colorbar, "no colour bar for the envelope ratio")
+        self.assertEqual(ax1.collections[0].colorbar.ax.get_xlabel(), "Amplitude (dB)")  # no unit
+        self.assertEqual(ax0.get_position().height, ax1.get_position().height)
+        for meta, ints, label in (({"unit": "rad"}, False, "Amplitude (dB re 1 rad)"),
+                                  ({"unit": "rad", "normalization": "rms"}, False,
+                                   "Amplitude (dB, normalized data)"),
+                                  ({"unit": "rad"}, True, "Amplitude (dB re 1 counts)")):
+            p = self.processor()
+            p.dfdas.meta.update(meta)
+            if ints:
+                for tr in p.mseed_stream:
+                    tr.data = np.round(tr.data * 100).astype(np.int32)
+            self.run_steps(p)
+            fig = p.plot_whale_envelope(show=False, filename=os.path.join(self.tmp.name, "u"))
+            self.assertEqual(fig.axes[1].collections[0].colorbar.ax.get_xlabel(), label)
         self.assertEqual(p.whale_result.spectrogram.nperseg, 128)
 
     def test_a_later_stream_is_placed_by_absolute_time(self):
