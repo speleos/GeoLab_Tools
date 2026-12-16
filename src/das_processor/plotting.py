@@ -38,6 +38,7 @@ from . import coherence as _coherence
 from . import correlation as _correlation
 from . import nsd as _nsd
 from . import spectrogram as _spectrogram
+from . import whale as _whale
 
 logger = logging.getLogger(__name__)
 
@@ -886,7 +887,7 @@ class PlottingMixin:
         dfdas = getattr(self, "dfdas", None)
         ap = getattr(self, "acquisition_params", None) or {}
         distance = getattr(stats, "distance", None)
-        dx = dfdas.meta.get("dx") if dfdas is not None else ap.get("dx")
+        dx = (getattr(dfdas, "meta", None) or {}).get("dx") or ap.get("dx")
         if distance is not None and dx:
             return int(round(float(distance) / float(dx)))
         code = getattr(stats, "decoded_station", None) or getattr(stats, "station", None)
@@ -928,6 +929,39 @@ class PlottingMixin:
             logger.warning(f"Channel {channel} is not in the stream: using the nearest, {nearest}.")
         return tr, nearest
 
+    def _envelope_image(self, data, cmap, vmin, vmax, log):
+        """What both envelope plots draw: ``(values, extent, start, cmap, norm)``, with the
+        colour settings filled in (see ``plot_hilbert_envelope``); start is the time of the
+        first sample (a Timestamp) or ``meta["time"]``."""
+        from matplotlib.colors import LogNorm, Normalize
+
+        dfdas = getattr(self, "dfdas", None)
+        if isinstance(data, pd.DataFrame):
+            attrs, channels, index = data.attrs, np.asarray(data.columns, dtype=float), data.index
+        else:
+            attrs, channels, index = {}, np.asarray(dfdas.columns, dtype=float), dfdas.index
+        values = np.asarray(data, dtype=float)
+        meta = dfdas.meta if dfdas is not None else {}
+        ep = self.exec_params or {}
+        cmap = cmap or attrs.get("cmap") or ep.get("envelope_cmap") or "Greys"
+        vmin = next(v for v in (vmin, attrs.get("vmin"), ep.get("envelope_vmin"), 0.7) if v is not None)
+        vmax = next(v for v in (vmax, attrs.get("vmax"), ep.get("envelope_vmax"), 2.0) if v is not None)
+
+        dx = float(meta.get("dx", 1.0))
+        dt = float(meta["dt"]) if "dt" in meta else (
+            (index[1] - index[0]).total_seconds() if isinstance(index, pd.DatetimeIndex) else 1.0)
+        km = channels * dx / 1000
+        half = (km[1] - km[0]) / 2 if km.size > 1 else 0.5
+        extent = [km[0] - half, km[-1] + half, 0, values.shape[0] * dt]
+        start = index[0] if isinstance(index, pd.DatetimeIndex) else meta.get("time")
+        return values, extent, start, cmap, (LogNorm if log else Normalize)(vmin=vmin, vmax=vmax)
+
+    def _envelope_filename(self, filename, prefix, event, suffix):
+        if filename is None:
+            folder = os.path.join(self.path_params.get("figures_path") or "./", "Envelopes")
+            filename = os.path.join(folder, f"{prefix}_{str(event).replace(' ', '_')}{suffix}")
+        return filename
+
     def plot_hilbert_envelope(self, data=None, filename=None, title=None, cmap=None, vmin=None,
                               vmax=None, log=True, event=None, suffix="", show=True):
         """Image of the envelope (from ``calculate_hilbert_envelope``): distance along
@@ -948,31 +982,11 @@ class PlottingMixin:
 
         Returns the figure, or None when there is no envelope.
         """
-        from matplotlib.colors import LogNorm, Normalize
-
         data = self.hilbert_envelope if data is None else data
         if data is None:
             logger.warning("No envelope to plot: run calculate_hilbert_envelope().")
             return None
-        dfdas = getattr(self, "dfdas", None)
-        if isinstance(data, pd.DataFrame):
-            attrs, channels, index = data.attrs, np.asarray(data.columns, dtype=float), data.index
-        else:
-            attrs, channels, index = {}, np.asarray(dfdas.columns, dtype=float), dfdas.index
-        values = np.asarray(data, dtype=float)
-        meta = dfdas.meta if dfdas is not None else {}
-        ep = self.exec_params or {}
-        cmap = cmap or attrs.get("cmap") or ep.get("envelope_cmap") or "Greys"
-        vmin = next(v for v in (vmin, attrs.get("vmin"), ep.get("envelope_vmin"), 0.7) if v is not None)
-        vmax = next(v for v in (vmax, attrs.get("vmax"), ep.get("envelope_vmax"), 2.0) if v is not None)
-
-        dx = float(meta.get("dx", 1.0))
-        dt = float(meta["dt"]) if "dt" in meta else (
-            (index[1] - index[0]).total_seconds() if isinstance(index, pd.DatetimeIndex) else 1.0)
-        km = channels * dx / 1000
-        half = (km[1] - km[0]) / 2 if km.size > 1 else 0.5
-        extent = [km[0] - half, km[-1] + half, 0, values.shape[0] * dt]
-        norm = (LogNorm if log else Normalize)(vmin=vmin, vmax=vmax)
+        values, extent, start, cmap, norm = self._envelope_image(data, cmap, vmin, vmax, log)
 
         fig, ax = plt.subplots(figsize=(5, 7))
         image = ax.imshow(values, aspect="auto", extent=extent, origin="lower", norm=norm,
@@ -982,15 +996,124 @@ class PlottingMixin:
         fig.colorbar(image, ax=ax, label="Envelope / channel median", pad=0.02)
         event = event or self.event or "envelope"
         if title is None:
-            start = index[0] if isinstance(index, pd.DatetimeIndex) else meta.get("time")
             title = f"{event}{suffix}\nStart time: {start}"
         ax.set_title(title)
         fig.tight_layout()
-        if filename is None:
-            folder = os.path.join(self.path_params.get("figures_path") or "./", "Envelopes")
-            filename = os.path.join(folder, f"env_{str(event).replace(' ', '_')}{suffix}")
+        filename = self._envelope_filename(filename, "env", event, suffix)
         _correlation._save(fig, filename, ("png", "pdf"), show)
         logger.info(f"Envelope plot saved as {filename}.png/.pdf")
+        return fig
+
+    def plot_whale_envelope(self, data=None, result=None, filename=None, title=None, cmap=None,
+                            vmin=None, vmax=None, log=True, mark_channel=True, event=None,
+                            suffix="", show=True):
+        """The envelope image beside the spectrogram of the whale-detection channel, on
+        the same time axis, with the detections as dashed red lines across both.
+
+        Run ``calculate_hilbert_envelope`` and ``detect_whales`` first (in either order).
+        The spectrogram is the one of the detection figure: the channel ``detect_whales``
+        plotted (the one with the most detections), with its ``spectrogram`` settings.
+        The detection times are placed by their absolute time, so the stream and the
+        envelope may start at different times. With one detection channel (``"single"`` or
+        ``"auto"`` mode) the detections are lines across both panels; with several
+        (``"all"``) each is a short red mark on its own channel in the envelope, which shows
+        the moveout of a call along the cable, and the spectrogram has the lines of its own
+        channel only.
+
+        Args:
+            data: The envelope (default ``self.hilbert_envelope``; see
+                ``plot_hilbert_envelope``).
+            result: A WhaleResult (default ``self.whale_result``).
+            filename: Output path without extension (default
+                ``<figures_path>/Envelopes/env_whales_<event><suffix>``); PNG and PDF.
+            title: Default: the event and the start time.
+            cmap, vmin, vmax, log: Envelope colours, as in ``plot_hilbert_envelope``.
+            mark_channel: Draw the spectrogram channel on the envelope as a dotted line
+                (when its distance is known).
+            event, suffix: For the default file name and title.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when the envelope or the detection result is missing.
+        """
+        data = self.hilbert_envelope if data is None else data
+        result = getattr(self, "whale_result", None) if result is None else result
+        if data is None:
+            logger.warning("No envelope to plot: run calculate_hilbert_envelope().")
+            return None
+        if result is None or not result.processed:
+            logger.warning("No whale detections to plot: run detect_whales().")
+            return None
+        values, extent, start, cmap, norm = self._envelope_image(data, cmap, vmin, vmax, log)
+        duration = extent[3]
+        start = pd.Timestamp(start) if start is not None else None
+
+        def offset(time):
+            """Seconds from the start of the envelope to ``time`` (0 when unknown)."""
+            if start is None or time is None:
+                return 0.0
+            time = pd.Timestamp(time)
+            if time.tzinfo is not None:
+                time = time.tz_convert("UTC").tz_localize(None)
+            return (time - start).total_seconds()
+
+        proc = _whale._choose_plot_result(result.processed)
+        spec = result.spectrogram or _whale.SpectrogramParams()
+        t_edges, f_edges, sxx_db, s_min, s_max, _ = _whale.detection_spectrogram(proc, spec)
+        t_edges = t_edges + offset(proc.get("start_time"))
+        def when(d):
+            return offset(d["datetime"]) if d.get("datetime") is not None else d["time_s"]
+        times = [when(d) for d in result.detections]
+        own = [when(d) for d in result.detections if d.get("channel_idx", proc["idx"]) == proc["idx"]]
+        several = len(result.processed) > 1
+        if several:     # each detection on its own channel: (km, time)
+            km_of = {q["idx"]: self._channel_km(q["channel"]) for q in result.processed
+                     if q.get("channel") is not None}
+            marks = [(km_of[d["channel_idx"]], when(d)) for d in result.detections
+                     if km_of.get(d.get("channel_idx")) is not None]
+
+        fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(8, 7), sharey=True,
+                                       gridspec_kw={"width_ratios": [1, 0.6], "wspace": 0.05})
+        image = ax0.imshow(values, aspect="auto", extent=extent, origin="lower", norm=norm,
+                           cmap=cmap, interpolation="nearest")
+        mesh = ax1.pcolormesh(f_edges, t_edges, sxx_db.T, shading="flat", cmap=spec.cmap,
+                              vmin=s_min, vmax=s_max)
+        if several:
+            if marks:
+                width = abs(extent[1] - extent[0]) / max(values.shape[1], 1)
+                ax0.errorbar([m[0] for m in marks], [m[1] for m in marks], xerr=width / 2, fmt="none",
+                             ecolor="red", elinewidth=2, label="Detections")
+        else:
+            for i, t in enumerate(times):
+                ax0.axhline(t, color="red", ls="--", lw=1, alpha=0.8,
+                            label="Detections" if i == 0 else None)
+        for t in own:
+            ax1.axhline(t, color="red", ls="--", lw=1, alpha=0.8)
+        km = self._channel_km(proc["channel"]) if proc.get("channel") is not None else None
+        if mark_channel and km is not None:
+            ax0.axvline(km, color="tab:blue", ls=":", lw=1.2,
+                        label=f"Spectrogram channel ({proc['channel']})")
+        if ax0.get_legend_handles_labels()[0]:
+            ax0.legend(loc="upper right", fontsize="small")
+        ax0.set_xlim(extent[0], extent[1])
+        ax0.set_ylim(0, duration)
+        ax0.set_xlabel("Distance (km)")
+        ax0.set_ylabel("Time (s)")
+        ax0.set_title("Envelope")
+        ax1.set_xlim(spec.fmax, spec.fmin)          # frequency decreasing to the right
+        ax1.set_xlabel("Frequency (Hz)")
+        ax1.set_title(f"Spectrogram, channel {proc.get('channel', proc['label'])}")
+        ax1.tick_params(axis="y", left=True, right=True, labelleft=False, labelright=True)
+        fig.colorbar(image, ax=ax0, orientation="horizontal", pad=0.08, fraction=0.04,
+                     label="Envelope / channel median")
+        fig.colorbar(mesh, ax=ax1, orientation="horizontal", pad=0.08, fraction=0.04,
+                     label="Amplitude (dB)")
+        event = event or self.event or "envelope"
+        if title is None:
+            title = f"{event}{suffix}: {len(times)} whale detection(s)\nStart time: {start}"
+        fig.suptitle(title)
+        filename = self._envelope_filename(filename, "env_whales", event, suffix)
+        _correlation._save(fig, filename, ("png", "pdf"), show)
+        logger.info(f"Envelope and whale detections plot saved as {filename}.png/.pdf")
         return fig
 
     def plot_seismic_2d(self, channel_step=1, start_offset_km=30.8,

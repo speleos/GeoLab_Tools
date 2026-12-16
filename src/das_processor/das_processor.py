@@ -2474,6 +2474,7 @@ class DASProcessor(PlottingMixin):
         meta["filters"] = "; ".join(filter(None, [meta.get("filters"), record]))  # a string, for HDF5
         self.dfdas = DASDataFrame(data.astype(dtype, copy=False), index=self.dfdas.index,
                                   columns=self.dfdas.columns, meta=meta)
+        self.mseed_stream = None   # a cached stream no longer matches the data
         logger.info(f"Band-pass {band} (Butterworth, order {order}, zero phase) on {good.sum()} channels.")
         return True
 
@@ -3028,6 +3029,9 @@ class DASProcessor(PlottingMixin):
             detection_mode=detection_mode, channel_idx=channel_idx,
             params=params, spectrogram=spec,
             report=False, plot=plot, save_path=save_path, show=show)
+        traces = [st] if hasattr(st, "stats") else list(st)
+        for proc in result.processed:   # the DAS channel, for plot_whale_envelope
+            proc["channel"] = self._trace_channel(traces[proc["idx"]])
         self.whale_result = result
         self.whale_figure = result.figure
 

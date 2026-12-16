@@ -26,7 +26,7 @@ MOVED_PUBLIC_NAMES = {
     "s3": ["get_data_from_S3"],
 }
 PLOT_METHODS = ["plot_channel_map", "plot_cross_correlation_heatmap", "plot_cross_correlation_lines",
-                "plot_channel_spectrogram", "plot_channels_spectrogram", "plot_hilbert_envelope", "plot_seismic_2d", "plot_seismic_zoom",
+                "plot_channel_spectrogram", "plot_channels_spectrogram", "plot_hilbert_envelope", "plot_whale_envelope", "plot_seismic_2d", "plot_seismic_zoom",
                 "plot_seismic_section", "plot_seismic_enhanced", "plot_record_sections"]
 
 

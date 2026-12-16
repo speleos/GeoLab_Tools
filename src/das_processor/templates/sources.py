@@ -81,6 +81,23 @@ sources={
 		]
 	},
 
+"WHALES_ENVELOPE": # whale calls on the envelope: detections beside the spectrogram of the detection channel
+                   # needs the call template in the folder you run from, as WHALES
+	{"start_time": '2026-04-13 06:00:00.0', "type": 'whales',
+	"window_in": 0, "window_duration": 120, "GPS": True, "channel_ranges": 'mseed_A',
+	'process_chain':[
+		{"operation":'decimate_dfdas', "params":{"factors": [10]}},
+		{"operation":'detect_whales', "params":{"species": 'fin', "detection_mode": 'auto',  # on the
+		                                        "detection": {"band_detect": [15, 25]},     # unfiltered data
+		                                        "spectrogram": {"fmin": 10, "fmax": 40}}},
+		{"operation":'bandpass_filter', "params":{"freqmin": 10, "freqmax": 40}},  # then the envelope
+		{"operation":'fk_filter', "params":{"vmin": 1400, "taper": 0.1}},          # of the calls only
+		{"operation":'calculate_hilbert_envelope', "params":{}},
+		{"operation":'plot_whale_envelope', "params":{"vmin": 0.7, "vmax": 2, "cmap": 'Greys'}},
+		# figure: <figures_path>/Envelopes/env_whales_WHALES_ENVELOPE.png and .pdf
+		]
+	},
+
 "EXTERNAL_CORRELATION": # correlates DAS channels with an external record (hydrophone, seismometer, ...)
                         # and finds the channel that matches it best; the external file must cover the window
 	{"start_time": '2026-04-13 08:30:00.0',

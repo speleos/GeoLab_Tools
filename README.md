@@ -107,6 +107,7 @@ Defines one dictionary called `sources`, with one entry per event. See the next 
 | `EQ_20260413` | load (earthquake) | Decimation; `plot_seismic_section`; SU and SEG-Y files (`dfdas_to_su`); spectrograms of one channel and of four channels; coherence spectrum of two channels and coherence matrix; autocorrelation; beamforming along the cable (`geometry="line"`) with both plots |
 | `NOISE` | load | Ambient noise: decimation; noise spectral density (`calculate_nsd`, `plot_nsd`); then `normalize_traces` and the spectrograms of four normalised channels |
 | `WHALES` | load | Decimation; fin whale call detection (`detect_whales`). Needs the call template in the working folder (`init_whale_templates()`) |
+| `WHALES_ENVELOPE` | load | Decimation; `detect_whales` (fin); `bandpass_filter` (10-40 Hz); `fk_filter` (above 1400 m/s); `calculate_hilbert_envelope`; `plot_whale_envelope`. See [Detections on the envelope](#detections-on-the-envelope) |
 | `EXTERNAL_CORRELATION` | load | `correlate_external` with an external MiniSEED file (a hydrophone, say: replace the placeholder path), then `plot_external_correlation` |
 | `EQ_RECORD_SECTION` | load (earthquake) | Decimation; `plot_record_sections` with AGC and the T phase (and the location map); `plot_seismic_enhanced`, `plot_seismic_zoom`, `plot_seismic_2d`; then `fk_filter` and `plot_seismic_section` of the filtered data |
 | `EQ_FK_ENVELOPE` | load (earthquake) | Decimation; `fk_filter` (above 1400 m/s); `calculate_hilbert_envelope`; `plot_hilbert_envelope`. See [Envelope](#envelope) |
@@ -271,6 +272,7 @@ Commonly used operations:
 | `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
 | `plot_record_sections` | `dataset`, `agc`, `agc_window_s`, `t_phase`, `freqmin`, `freqmax` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces. See [Record section options](#record-section-options) |
 | `detect_whales` | `species`, `template`, `detection_mode`, `detection`, `spectrogram`, ... | Baleen whale call detection; see [Whale call detection](#whale-call-detection) |
+| `plot_whale_envelope` | `cmap`, `vmin`, `vmax`, `log`, `mark_channel`, `filename`, `title` | The envelope image beside the spectrogram of the whale-detection channel, with the detections; see [Detections on the envelope](#detections-on-the-envelope) |
 | `download_waveform_data` | `station_code`, `starttime`, `endtime`, `network`, `channel`, ... | Download land-station waveforms from an EIDA node |
 
 Use `help(DASProcessor.<method>)` for the full list of arguments.
@@ -847,6 +849,31 @@ Outputs, named per event and per window suffix (spaces in the event name become 
 
 The result of the last run is kept as `DAS.whale_result`.
 
+#### Detections on the envelope
+
+`plot_whale_envelope` puts the detections in their context along the cable: on the left, the envelope image of `plot_hilbert_envelope` (distance against time); on the right, on the same time axis, the spectrogram of the channel the detection figure shows, with frequency decreasing to the right. Run `detect_whales` and `calculate_hilbert_envelope` first, in either order; the step uses `DAS.whale_result` and `DAS.hilbert_envelope`. The template event `WHALES_ENVELOPE` detects on the unfiltered data, then filters for the envelope:
+
+```python
+"process_chain": [
+    {"operation": "decimate_dfdas", "params": {"factors": [10]}},
+    {"operation": "detect_whales", "params": {"species": "fin", "detection_mode": "auto",
+                                              "detection": {"band_detect": [15, 25]},
+                                              "spectrogram": {"fmin": 10, "fmax": 40}}},
+    {"operation": "bandpass_filter", "params": {"freqmin": 10, "freqmax": 40}},
+    {"operation": "fk_filter", "params": {"vmin": 1400, "taper": 0.1}},
+    {"operation": "calculate_hilbert_envelope", "params": {}},
+    {"operation": "plot_whale_envelope", "params": {"vmin": 0.7, "vmax": 2, "cmap": "Greys"}},
+],
+```
+
+- With one detection channel (`"auto"` or `"single"`), each detection is a dashed red line across both panels. With `"all"`, each is a short red mark on its own channel in the envelope, so a call's moveout along the cable shows, and the spectrogram has only its own channel's lines.
+- A dotted blue line marks the spectrogram channel on the envelope (`mark_channel=False` hides it).
+- Detections are placed by their absolute time, so the stream may start later than the envelope.
+- `cmap`, `vmin`, `vmax` and `log` are the envelope colours, as for `plot_hilbert_envelope`; the spectrogram uses the `spectrogram` settings of `detect_whales`.
+- The figure goes to `<figures_path>/Envelopes/env_whales_<event><suffix>.png` and `.pdf`.
+
+Filtering after `detect_whales` does not change the detections. `bandpass_filter` and `fk_filter` drop the stored stream, so a `detect_whales` after them converts the filtered data.
+
 ### Interactively, on a processor
 
 ```python
@@ -995,6 +1022,13 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.28** (December 2026)
+
+- `plot_whale_envelope`: the envelope image beside the spectrogram of the whale-detection channel, on one time axis, with the detections (lines with one channel, a mark per channel with `detection_mode="all"`).
+- New template event `WHALES_ENVELOPE`: `detect_whales`, `bandpass_filter`, `fk_filter`, `calculate_hilbert_envelope`, `plot_whale_envelope`.
+- `bandpass_filter` drops the stored MiniSEED stream, as `fk_filter` does, so a later step does not use the unfiltered stream.
+- `detect_whales` records the DAS channel of each processed trace; `WhaleResult.spectrogram` keeps the spectrogram settings.
 
 **0.4.27** (December 2026)
 

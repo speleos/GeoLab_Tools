@@ -113,6 +113,7 @@ class WhaleResult:
     detections: Accepted detections across the processed channel(s), one dict each
                 (see :func:`detect_baleen_whales` for the keys).
     processed:  Per-channel working data (filtered trace, envelope, threshold, picks).
+    spectrogram: The spectrogram settings, so a later plot can draw the same one.
     figure:     The detection figure, or None when ``plot`` was off. It is closed
                 (no longer managed by pyplot) but can still be saved or re-shown.
     """
@@ -120,6 +121,7 @@ class WhaleResult:
     detections: list[dict[str, Any]]
     processed: list[dict[str, Any]]
     figure: Figure | None = None
+    spectrogram: SpectrogramParams | None = None   # the settings of the spectrogram panel
 
 
 def as_params(cls: type, value: Any, name: str = "params") -> Any:
@@ -484,6 +486,35 @@ def format_report(
     return "\n".join(out)
 
 
+def detection_spectrogram(
+    plot_result: dict[str, Any], spectrogram: SpectrogramParams | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float]:
+    """The spectrogram of one processed channel, as the detection figure draws it.
+
+    Returns ``(t_edges, f_edges, sxx_db, vmin, vmax, duration)``: cell edges in seconds
+    from the trace start and in Hz, the magnitude in dB (frequencies x times, limited
+    to ``fmin``-``fmax``), the colour limits (``dr`` dB below the 99.9th percentile)
+    and the trace length in seconds.
+    """
+    sp = spectrogram or SpectrogramParams()
+    fs = plot_result["fs"]
+    x_spec = plot_result["x_raw"] if sp.source == "raw" else plot_result["x_det"]
+    f, tt, sxx = sps.spectrogram(
+        x_spec, fs=fs, window="hann", nperseg=sp.nperseg,
+        noverlap=sp.noverlap, nfft=sp.nfft, detrend=False,
+        scaling="spectrum", mode="magnitude"
+    )
+    sxx_db = 20 * np.log10(sxx + 1e-12)
+    sel = (f >= sp.fmin) & (f <= sp.fmax)
+    if not sel.any():
+        raise ValueError(f"no spectrogram frequencies between fmin={sp.fmin} and fmax={sp.fmax} Hz")
+    duration = len(x_spec) / fs
+    t_edges = _centers_to_edges(tt, start=0.0, end=duration)
+    f_edges = _centers_to_edges(f[sel])
+    vmax = float(np.percentile(sxx_db[sel, :], 99.9))
+    return t_edges, f_edges, sxx_db[sel, :], vmax - sp.dr, vmax, duration
+
+
 def plot_detections(
     plot_result: dict[str, Any], spectrogram: SpectrogramParams | None = None
 ) -> Figure:
@@ -499,27 +530,12 @@ def plot_detections(
     amp_smooth = plot_result["amp_smooth"]
     thr = plot_result["thr"]
     fs = plot_result["fs"]
-    x_raw = plot_result["x_raw"]
-    x_det = plot_result["x_det"]
     channel_label = plot_result["label"]
     channel_idx = plot_result["idx"]
     start_time = plot_result["start_time"]
 
     t = np.arange(len(amp_smooth)) / fs
-    x_spec = x_raw if sp.source == "raw" else x_det
-    f, tt, Sxx = sps.spectrogram(
-        x_spec, fs=fs, window="hann", nperseg=sp.nperseg,
-        noverlap=sp.noverlap, nfft=sp.nfft, detrend=False,
-        scaling="spectrum", mode="magnitude"
-    )
-    Sxx_db = 20 * np.log10(Sxx + 1e-12)
-    sel = (f >= sp.fmin) & (f <= sp.fmax)
-    duration = len(x_spec) / fs
-    t_edges = _centers_to_edges(tt, start=0.0, end=duration)
-    f_sel = f[sel]
-    f_edges = _centers_to_edges(f_sel)
-    vmax = np.percentile(Sxx_db[sel, :], 99.9)
-    vmin = vmax - sp.dr
+    t_edges, f_edges, sxx_db, vmin, vmax, duration = detection_spectrogram(plot_result, sp)
 
     fig, (ax0, ax1) = plt.subplots(
         2, 1, figsize=(12, 6), sharex=True,
@@ -545,7 +561,7 @@ def plot_detections(
         borderaxespad=0.0, frameon=False
     )
     ax1.pcolormesh(
-        t_edges, f_edges, Sxx_db[sel, :],
+        t_edges, f_edges, sxx_db,
         shading="flat", cmap=sp.cmap, vmin=vmin, vmax=vmax
     )
     ax1.set_ylim(sp.fmin, sp.fmax)
@@ -625,4 +641,4 @@ def detect_baleen_whales(
         if show:
             plt.show()
         plt.close(fig)
-    return WhaleResult(all_results, processed, fig)
+    return WhaleResult(all_results, processed, fig, spectrogram or SpectrogramParams())

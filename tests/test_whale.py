@@ -1,6 +1,7 @@
 """Baleen whale detection: the detector on synthetic data with planted calls, its inputs and
 outputs, and the ``detect_whales`` process-chain step."""
 import contextlib
+import datetime as dt
 import io
 import os
 import tempfile
@@ -12,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from _support import LogCapture, package, patched
-from fakes import FakeStream, FakeTrace, fake_correlate, planted_stream, whale_template
+from fakes import FakeStream, FakeTrace, das_frame, fake_correlate, planted_stream, whale_template
 
 pkg = package()
 whale, dp = pkg.whale, pkg.das_processor
@@ -414,6 +415,95 @@ class ChainStep(WhaleCase):
     def test_the_figure_is_shown_only_on_request(self):
         self.run_chain(self.processor(), show=True)
         self.show.assert_called_once()
+
+
+class EnvelopePlot(WhaleCase):
+    """``plot_whale_envelope``: the envelope image beside the detection spectrogram."""
+
+    CALLS = (20.0, 50.0, 80.0)
+
+    def processor(self, delay=0.0):
+        """12 channels 10 m apart, 120 s at 100 Hz, from 2026-01-01; the fin-whale template
+        at CALLS on channel 100, 0.1 s later on each next channel. The stream for
+        detect_whales carries the same data, starting ``delay`` s after the frame."""
+        frame = das_frame(n_ch=12, n_s=12000, dt_s=0.01, dx=10.0, first_channel=100, amplitude=1.0)
+        tpl = 20 * whale_template(100.0)
+        for i, ch in enumerate(frame.columns):
+            x = frame[ch].to_numpy().astype(float)
+            for t0 in self.CALLS:
+                s0 = int(round((t0 + 0.1 * i) * 100))
+                x[s0:s0 + len(tpl)] += tpl
+            frame[ch] = x.astype("f4")
+        traces = []
+        for ch in frame.columns:
+            tr = FakeTrace(frame[ch].to_numpy()[int(delay * 100):], 100.0, station=str(ch),
+                           start=dt.datetime(2026, 1, 1) + dt.timedelta(seconds=delay))
+            tr.stats.distance = ch * 10
+            traces.append(tr)
+        p = dp.DASProcessor.__new__(dp.DASProcessor)
+        p.__dict__.update(exec_params={}, event="EV 1", dfdas=frame, mseed_stream=FakeStream(traces),
+                          hilbert_envelope=None, whale_result=None, whale_figure=None,
+                          path_params={"figures_path": os.path.join(self.tmp.name, "FIG")})
+        return p
+
+    def run_steps(self, p):
+        p.calculate_hilbert_envelope()
+        p.detect_whales(template="FIN_100Hz.txt", detection_mode="all", report=False, plot=False,
+                        save_detections=False, spectrogram={"fmin": 10, "fmax": 40, "nperseg": 128,
+                                                            "noverlap": 96, "nfft": 256})
+
+    def test_detections_on_both_panels(self):
+        p = self.processor()
+        self.run_steps(p)
+        self.assertEqual([proc["channel"] for proc in p.whale_result.processed], list(range(100, 112)))
+        fig = p.plot_whale_envelope(show=False)
+        ax0, ax1 = fig.axes[:2]
+        name = os.path.join(self.tmp.name, "FIG", "Envelopes", "env_whales_EV_1")
+        self.assertTrue(os.path.exists(name + ".png") and os.path.exists(name + ".pdf"))
+        channel = whale._choose_plot_result(p.whale_result.processed)["channel"]
+        lines = [line.get_ydata()[0] for line in ax1.get_lines()]
+        self.assertEqual(len(lines), sum(d["channel_idx"] == channel - 100
+                                         for d in p.whale_result.detections))
+        for t0 in self.CALLS:
+            self.assertTrue(any(abs(t - t0) < 1.5 for t in lines), (t0, lines))
+        marks = np.array([seg[0] for seg in ax0.collections[-1].get_segments()])   # "all" mode:
+        self.assertEqual(len(marks), len(p.whale_result.detections))              # left ends
+        km, t = marks[:, 0] + 0.005, marks[:, 1]               # + half a channel
+        for t0 in self.CALLS:                                  # 0.1 s later every 10 m
+            near = np.abs(t - t0 - 10 * (km - 1.0)) < 1.0
+            self.assertGreaterEqual(near.sum(), 10, (t0, t, km))
+        self.assertEqual(ax0.get_ylim(), (0.0, 120.0))
+        self.assertEqual(ax1.get_xlim(), (40.0, 10.0))            # frequency decreasing to the right
+        self.assertIn(f"Spectrogram channel ({channel})", ax0.get_legend_handles_labels()[1])
+        self.assertIn(f"channel {channel}", ax1.get_title())
+        self.assertIn("EV 1", fig._suptitle.get_text())
+        self.assertEqual(p.whale_result.spectrogram.nperseg, 128)
+
+    def test_a_later_stream_is_placed_by_absolute_time(self):
+        p = self.processor(delay=10.0)
+        self.run_steps(p)
+        self.assertTrue(all(abs(d["time_s"] - 10 - t0) > 5 for d in p.whale_result.detections
+                            for t0 in self.CALLS), "time_s counts from the stream start")
+        p.whale_result.processed = [whale._choose_plot_result(p.whale_result.processed)]
+        p.whale_result.detections = [d for d in p.whale_result.detections
+                                     if d["channel_idx"] == p.whale_result.processed[0]["idx"]]
+        fig = p.plot_whale_envelope(show=False, filename=os.path.join(self.tmp.name, "x"))
+        lines = [line.get_ydata()[0] for line in fig.axes[0].get_lines() if line.get_linestyle() == "--"]
+        self.assertEqual(len(lines), len(p.whale_result.detections))   # one channel: full lines
+        for t0 in self.CALLS:
+            self.assertTrue(any(abs(t - t0) < 1.5 for t in lines), (t0, lines))
+        mesh = fig.axes[1].collections[0]
+        self.assertGreaterEqual(mesh.get_coordinates()[0, 0, 1], 10.0)   # spectrogram starts at 10 s
+
+    def test_missing_inputs(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            self.assertIsNone(p.plot_whale_envelope(show=False))
+        self.assertTrue(logs.has("run calculate_hilbert_envelope()", "WARNING"))
+        p.calculate_hilbert_envelope()
+        with LogCapture() as logs:
+            self.assertIsNone(p.plot_whale_envelope(show=False))
+        self.assertTrue(logs.has("run detect_whales()", "WARNING"))
 
 
 if __name__ == "__main__":
