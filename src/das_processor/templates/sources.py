@@ -111,11 +111,24 @@ sources={
 		                                            "t_min": 5, "t_max": 30}},  # zoom on the P and S arrivals
 		{"operation":'plot_seismic_2d', "params":{"start_offset_km": 30.8, "end_offset_km": 50.0,
 		                                          "max_time_s": 45}},  # the section as an image
-		{"operation":'calculate_hilbert_envelope', "params":{}},  # signal envelope (colours: exec_params
-		                                                         # envelope_cmap, envelope_vmin, envelope_vmax)
 		# last, as it changes the data in place: keep apparent velocities above 1400 m/s, then plot again
 		{"operation":'fk_filter', "params":{"vmin": 1400, "taper": 0.1}},
 		{"operation":'plot_seismic_section', "params":{"start_offset_km": 30.8}},  # the f-k filtered section
+		]
+	},
+
+"EQ_FK_ENVELOPE": # an earthquake: f-k filtered, then the envelope of every channel as an image
+	{"start_time": '2026-04-13 08:30:00.0',  # origin time
+	"earthquake": {"latitude": 31.51, "longitude": -16.21, "depth": 10.0, "magnitude": 2.7},
+	"window_in": 10, "window_duration": 120, "GPS": True, "channel_ranges": 'seismic10',
+	'process_chain':[
+		{"operation":'decimate_dfdas', "params":{"factors": [5]}},
+		{"operation":'fk_filter', "params":{"vmin": 1400,  # keep apparent velocities above 1400 m/s,
+		                                    "taper": 0.1}},  # removing slow waves along the cable
+		{"operation":'calculate_hilbert_envelope', "params":{}},  # |Hilbert| of each channel / its median
+		{"operation":'plot_hilbert_envelope', "params":{"vmin": 0.7, "vmax": 2,  # log scale; 1 = the
+		                                                "cmap": 'Greys'}},  # channel's typical level
+		# figure: <figures_path>/Envelopes/env_EQ_FK_ENVELOPE.png and .pdf
 		]
 	},
 

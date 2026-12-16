@@ -928,35 +928,70 @@ class PlottingMixin:
             logger.warning(f"Channel {channel} is not in the stream: using the nearest, {nearest}.")
         return tr, nearest
 
-    def plot_hilbert_envelope(self, data, filename=None):
-        pp= self.path_params
-        fig, ax = plt.subplots(figsize=(4, 6))
+    def plot_hilbert_envelope(self, data=None, filename=None, title=None, cmap=None, vmin=None,
+                              vmax=None, log=True, event=None, suffix="", show=True):
+        """Image of the envelope (from ``calculate_hilbert_envelope``): distance along
+        the cable against time from the start of the record.
 
-        ax.imshow(data.T, aspect='auto',
-                  extent=[self.dfdas.meta["dx"]*self.roi_step*self.min_channel[0]/1000,
-                          self.dfdas.meta["dx"]*self.roi_step*self.max_channel[0]/1000,
-                          0,
-                          self.dfdas.meta["dt"]*self.dfdas.meta["dimensionSizes"][0]],
-                          origin='lower',
-                          norm="log",
-                          cmap='Greys',
-                          vmin=0.7,
-                          vmax=2.0)
+        Args:
+            data: The envelope DataFrame (default: ``self.hilbert_envelope``), or an
+                array of samples x channels matching ``self.dfdas``.
+            filename: Output path without extension (default
+                ``<figures_path>/Envelopes/env_<event><suffix>``); PNG and PDF.
+            title: Default: the event and the start time.
+            cmap, vmin, vmax: Colours (default: the settings given to
+                ``calculate_hilbert_envelope``, then ``exec_params["envelope_cmap"]``,
+                ``["envelope_vmin"]``, ``["envelope_vmax"]``, then ``"Greys"``, 0.7, 2).
+            log: Logarithmic colour scale.
+            event, suffix: For the default file name and title.
+            show: Call ``plt.show()``.
 
-        ax.set_xlabel('Distance (km)')
-        ax.set_ylabel('Time (s)')
-        ax.set_title(f"{filename}\nStart time: {str(self.dfdas.meta['time'])}")
+        Returns the figure, or None when there is no envelope.
+        """
+        from matplotlib.colors import LogNorm, Normalize
 
-        plt.tight_layout()
+        data = self.hilbert_envelope if data is None else data
+        if data is None:
+            logger.warning("No envelope to plot: run calculate_hilbert_envelope().")
+            return None
+        dfdas = getattr(self, "dfdas", None)
+        if isinstance(data, pd.DataFrame):
+            attrs, channels, index = data.attrs, np.asarray(data.columns, dtype=float), data.index
+        else:
+            attrs, channels, index = {}, np.asarray(dfdas.columns, dtype=float), dfdas.index
+        values = np.asarray(data, dtype=float)
+        meta = dfdas.meta if dfdas is not None else {}
+        ep = self.exec_params or {}
+        cmap = cmap or attrs.get("cmap") or ep.get("envelope_cmap") or "Greys"
+        vmin = next(v for v in (vmin, attrs.get("vmin"), ep.get("envelope_vmin"), 0.7) if v is not None)
+        vmax = next(v for v in (vmax, attrs.get("vmax"), ep.get("envelope_vmax"), 2.0) if v is not None)
 
-        # 6. Save logic
-        save_path = os.path.join(pp.get("figures_path"), "Envelopes")
-        if not os.path.exists(save_path): os.makedirs(save_path)
-        
-        filename = os.path.join(save_path, f"env_{self.event.replace(' ', '_')}")
-        fig.savefig(f"{filename}.pdf", dpi=300, format='pdf', bbox_inches='tight')
-        plt.close(fig)
-        logger.info(f"Envelope plot saved as {filename}.pdf")
+        dx = float(meta.get("dx", 1.0))
+        dt = float(meta["dt"]) if "dt" in meta else (
+            (index[1] - index[0]).total_seconds() if isinstance(index, pd.DatetimeIndex) else 1.0)
+        km = channels * dx / 1000
+        half = (km[1] - km[0]) / 2 if km.size > 1 else 0.5
+        extent = [km[0] - half, km[-1] + half, 0, values.shape[0] * dt]
+        norm = (LogNorm if log else Normalize)(vmin=vmin, vmax=vmax)
+
+        fig, ax = plt.subplots(figsize=(5, 7))
+        image = ax.imshow(values, aspect="auto", extent=extent, origin="lower", norm=norm,
+                          cmap=cmap, interpolation="nearest")
+        ax.set_xlabel("Distance (km)")
+        ax.set_ylabel("Time (s)")
+        fig.colorbar(image, ax=ax, label="Envelope / channel median", pad=0.02)
+        event = event or self.event or "envelope"
+        if title is None:
+            start = index[0] if isinstance(index, pd.DatetimeIndex) else meta.get("time")
+            title = f"{event}{suffix}\nStart time: {start}"
+        ax.set_title(title)
+        fig.tight_layout()
+        if filename is None:
+            folder = os.path.join(self.path_params.get("figures_path") or "./", "Envelopes")
+            filename = os.path.join(folder, f"env_{str(event).replace(' ', '_')}{suffix}")
+        _correlation._save(fig, filename, ("png", "pdf"), show)
+        logger.info(f"Envelope plot saved as {filename}.png/.pdf")
+        return fig
 
     def plot_seismic_2d(self, channel_step=1, start_offset_km=30.8,
                         end_offset_km=50.0, dx_meters=12.5, max_time_s=45.0,

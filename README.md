@@ -100,7 +100,24 @@ DAS.dfdas                                           # the loaded data
 
 ### `sources.py`
 
-Defines one dictionary called `sources`, with one entry per event. See the next section. The template from `das-processor init` lists the fields at the top and has an example of each kind of event: an earthquake, a record section with the location map, a cross-correlation, a time lapse, an S3 download, a deletion dry run and a channel subset.
+Defines one dictionary called `sources`, with one entry per event. See the next section. The template from `das-processor init` lists the fields at the top and has an example event for each kind of processing; together their process chains use every analysis and plot of the package. Copy the one closest to what you need, and change its times, channel range and parameters:
+
+| Event | Mode | Process chain |
+|---|---|---|
+| `EQ_20260413` | load (earthquake) | Decimation; `plot_seismic_section`; SU and SEG-Y files (`dfdas_to_su`); spectrograms of one channel and of four channels; coherence spectrum of two channels and coherence matrix; autocorrelation; beamforming along the cable (`geometry="line"`) with both plots |
+| `NOISE` | load | Ambient noise: decimation; noise spectral density (`calculate_nsd`, `plot_nsd`); then `normalize_traces` and the spectrograms of four normalised channels |
+| `WHALES` | load | Decimation; fin whale call detection (`detect_whales`). Needs the call template in the working folder (`init_whale_templates()`) |
+| `EXTERNAL_CORRELATION` | load | `correlate_external` with an external MiniSEED file (a hydrophone, say: replace the placeholder path), then `plot_external_correlation` |
+| `EQ_RECORD_SECTION` | load (earthquake) | Decimation; `plot_record_sections` with AGC and the T phase (and the location map); `plot_seismic_enhanced`, `plot_seismic_zoom`, `plot_seismic_2d`; then `fk_filter` and `plot_seismic_section` of the filtered data |
+| `EQ_FK_ENVELOPE` | load (earthquake) | Decimation; `fk_filter` (above 1400 m/s); `calculate_hilbert_envelope`; `plot_hilbert_envelope`. See [Envelope](#envelope) |
+| `cross_correlation` | load | Four hours, decimated by 100; `cross_correlate` against a reference channel, with the heatmap and line plots |
+| `DECIMATE_MSEED` | time_lapse | 13 days in one-day windows: decimation and one MiniSEED file per channel |
+| `S3 download` | s3_download | Downloads the raw files of an interval from S3 |
+| `DECIMATE-MSEED-MSEED` | load | MiniSEED per channel, one MiniSEED file with all traces, and StationXML |
+| `DELETE_RAW` | delete_data | Lists the raw files of an interval (a dry run) |
+| `SUBSET` | load | `extract_channel_subset` of an `offset_ranges` entry, saved as HDF5 (`save_dfdas_file`) and CSV (`dfdas_to_csv`) |
+
+Some steps change the data in place (`decimate_dfdas`, `normalize_traces`, `fk_filter`, `extract_channel_subset`), so the steps after them see the changed data; and a step that fails stops the rest of its event. That is why normalisation, the f-k filter and the steps that need files of your own (whale templates, an external record) sit in events of their own or at the end of a chain.
 
 ## Defining an event with processing steps
 
@@ -245,7 +262,9 @@ Commonly used operations:
 | `fk_filter` | `vmin`, `vmax`, `sigma`, `taper`, `dtype` | Apparent-velocity (frequency-wavenumber) pass filter on `dfdas`, in place |
 | `plot_seismic_section` / `plot_seismic_2d` / `plot_seismic_zoom` / `plot_seismic_enhanced` | `channel_step`, `start_offset_km`, `end_offset_km`, `max_time_s`, `scale_factor`, ... | Quick record sections of the loaded `dfdas` (use travel-time phases, so they expect an earthquake). `plot_seismic_enhanced` draws three panels titled with the event name: AGC-normalised wiggles, a heatmap and the stacked trace, band-passed 0.5-20 Hz, with P, S and T marks |
 | `plot_channel_spectrogram` | `channel`, `segment_s`, `overlap`, `window`, `fmin`, `fmax`, `freqmin`, `freqmax`, `band`, `log_frequency`, `vmin`, `vmax`, `cmap` | Spectrogram of any loaded channel under its waveform; see [Spectrogram of a channel](#spectrogram-of-a-channel) |
-| `calculate_hilbert_envelope` | `params` | Envelope calculation and plot |
+| `plot_channels_spectrogram` | `channels`, `n_channels` (4), `common_scale` (True), `waveforms` (False), and those of `plot_channel_spectrogram` | Spectrograms of several channels in one figure; see [Spectrograms of several channels](#spectrograms-of-several-channels) |
+| `calculate_hilbert_envelope` | `params` (`envelope_cmap`, `envelope_vmin`, `envelope_vmax` for the plot) | Envelope of every channel (Hilbert transform along time), divided by the channel's median; kept in `DAS.hilbert_envelope`; see [Envelope](#envelope) |
+| `plot_hilbert_envelope` | `data`, `filename`, `title`, `cmap`, `vmin`, `vmax`, `log` (True) | Image of the envelope against cable distance and time |
 | `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
 | `plot_record_sections` | `dataset`, `agc`, `agc_window_s`, `t_phase`, `freqmin`, `freqmax` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces. See [Record section options](#record-section-options) |
 | `detect_whales` | `species`, `template`, `detection_mode`, `detection`, `spectrogram`, ... | Baleen whale call detection; see [Whale call detection](#whale-call-detection) |
@@ -367,6 +386,25 @@ DAS.plot_channels_spectrogram(n_channels=6, band="whales", waveforms=True, strea
 ```python
 {"operation": "plot_channels_spectrogram", "params": {"channels": [4000, 5000, 6000], "segment_s": 4}},
 ```
+
+#### Envelope
+
+`calculate_hilbert_envelope()` computes the envelope of every channel: the magnitude of its analytic signal (Hilbert transform along time), divided by the channel's median envelope. A value of 1 is then the channel's typical level and 2 twice it, so channels with different sensitivities or coupling can be compared, and arrivals stand out as they move along the cable. The result has the index and channels of `DAS.dfdas` and is kept in `DAS.hilbert_envelope`.
+
+`plot_hilbert_envelope()` draws it as an image, cable distance (km) against time (s) from the start of the record, on a logarithmic colour scale from `vmin` (0.7) to `vmax` (2) in `cmap` (`"Greys"`). The colours can also be set as `params` of `calculate_hilbert_envelope` or as `exec_params["envelope_cmap"]`, `["envelope_vmin"]` and `["envelope_vmax"]`. The figure goes to `<figures_path>/Envelopes/env_<event><suffix>.png` and `.pdf`.
+
+The envelope follows whatever energy is in the data, so filter first to look at one kind of wave. The template event `EQ_FK_ENVELOPE` removes waves slower than 1400 m/s along the cable with `fk_filter` (cable noise, slow surface and water waves) before the envelope:
+
+```python
+"process_chain": [
+    {"operation": "decimate_dfdas", "params": {"factors": [5]}},
+    {"operation": "fk_filter", "params": {"vmin": 1400, "taper": 0.1}},
+    {"operation": "calculate_hilbert_envelope", "params": {}},
+    {"operation": "plot_hilbert_envelope", "params": {"vmin": 0.7, "vmax": 2, "cmap": "Greys"}},
+],
+```
+
+Note: the f-k filter acts on the apparent (phase) velocity along the cable; `vmax` adds an upper limit, and `taper` reduces the leakage from the edges of the record.
 
 #### Noise spectral density
 
@@ -927,6 +965,12 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.25** (December 2026)
+
+- `calculate_hilbert_envelope` takes the Hilbert transform along time on each channel (it ran across the channels) and normalises each channel by its own median; it returns the envelope as a DataFrame and keeps it in `DAS.hilbert_envelope`, so a later step can plot it.
+- `plot_hilbert_envelope` plots that envelope by default (as a process-chain step too), with the distances of the loaded channels, a colour bar, `cmap`/`vmin`/`vmax`/`log`, PNG and PDF.
+- New template event `EQ_FK_ENVELOPE`: `fk_filter`, `calculate_hilbert_envelope`, `plot_hilbert_envelope`. The README describes every template event.
 
 **0.4.24** (December 2026)
 

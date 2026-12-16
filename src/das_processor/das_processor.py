@@ -432,6 +432,7 @@ class DASProcessor(PlottingMixin):
         self.coherence_spectrum = None  # last calculate_coherence_spectrum (DataFrame)
         self.channel_spectrogram = None  # last plot_channel_spectrogram (dict)
         self.channels_spectrogram = None  # last plot_channels_spectrogram (dict)
+        self.hilbert_envelope = None      # last calculate_hilbert_envelope (DataFrame)
         self.external_correlation = None  # last correlate_external (ExternalCorrelation)
         self.autocorrelation = None   # last calculate_autocorrelation (DataFrame)
         self.autocorrelation_file = None
@@ -2487,40 +2488,42 @@ class DASProcessor(PlottingMixin):
             
 
     def calculate_hilbert_envelope(self, params=None):
+        """Envelope of every channel: the magnitude of the analytic signal (Hilbert
+        transform along time), divided by the channel's median envelope, so a value of
+        1 is the channel's typical level and 2 is twice it.
+
+        Args:
+            params: Optional plot settings remembered for ``plot_hilbert_envelope``:
+                ``envelope_cmap``, ``envelope_vmin``, ``envelope_vmax`` (each falls
+                back to the same key in ``exec_params``).
+
+        Returns the envelope as a DataFrame with the index and channels of
+        ``self.dfdas`` (float32; the settings in ``.attrs``), also kept in
+        ``self.hilbert_envelope``; None when no data is loaded. Plot it with
+        ``plot_hilbert_envelope``. Run a filter first (``fk_filter``, a band-pass) to
+        follow one kind of signal.
         """
-        Calculates and saves the signal envelope plot.
-        Supports overrides for cmap, vmin, and vmax via params.
-        """
+        self.hilbert_envelope = None
         if self.dfdas is None:
-            logger.warning("No data in self.dfdas to plot.")
-            return
-
-        # 1. Setup local references and shorthand
-        ep = self.exec_params
-
-        # Ensure params is a dict even if None/list was passed
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return None
+        ep = self.exec_params or {}
         p = params if isinstance(params, dict) else {}
+        style = {key: p.get(f"envelope_{key}", ep.get(f"envelope_{key}"))
+                 for key in ("cmap", "vmin", "vmax")}
 
-        # 2. Determine Plotting Parameters (Override logic)
-        # It checks 'p' first, then 'ep', then provides a hard default
-        cmap = p.get("envelope_cmap", ep.get("envelope_cmap", "viridis"))
-        vmin = p.get("envelope_vmin", ep.get("envelope_vmin", .7))
-        vmax = p.get("envelope_vmax", ep.get("envelope_vmax", 2))
-
-        logger.info(f"»»» Running envelope (Cmap: {cmap}, Vmin: {vmin}, Vmax: {vmax})")
-        # 1. Attempt to extract the real part; if it's a Stream object, this will fail.
-        try:
-            data = self.dfdas.real
-        except AttributeError:
-        # 2. If it fails, we fall back to using 'data' directly
-            data = self.dfdas
-
-        en = abs(sps.hilbert(data,axis=1))
-        mdn = np.median(en, axis=1, keepdims=True)
-        envelope = en / abs(mdn)
-
+        data = np.real(self.dfdas.to_numpy(dtype=np.float64))
+        envelope = np.abs(sps.hilbert(data, axis=0))              # along time, per channel
+        with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN channels
+            median = np.nanmedian(envelope, axis=0, keepdims=True)
+            envelope = envelope / median
+        envelope = pd.DataFrame(envelope.astype(np.float32), index=self.dfdas.index,
+                                columns=self.dfdas.columns)
+        envelope.attrs.update({k: v for k, v in style.items() if v is not None})
+        self.hilbert_envelope = envelope
+        logger.info(f"Envelope of {envelope.shape[1]} channels calculated.")
         return envelope
-
 
     def check_data_access(self, experiment_path, datetime_start):
         """
