@@ -235,14 +235,25 @@ class CrossCorrelate(unittest.TestCase):
     """12 channels of independent noise, fibre channels 30000-30220 in steps of 20 (a ROI
     step of 5 that the reference must not depend on)."""
 
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(plt.close, "all")
+
     def processor(self):
         frame = das_frame(n_ch=12, n_s=2000, dt_s=0.01, dx=1.0213, first_channel=30000, step=20,
                           amplitude=1.0)
         p = dp.DASProcessor.__new__(dp.DASProcessor)
-        p.__dict__.update(exec_params={}, event="EV", dfdas=frame, roi_step=5, dfdas_offsets=None,
+        p.__dict__.update(exec_params={}, event="EV 1", dfdas=frame, roi_step=5, dfdas_offsets=None,
+                          path_params={"figures_path": os.path.join(self.tmp.name, "FIG")},
                           offset_ranges={"every 40": {"offset_min": [30120], "offset_max": [30200],
-                                                      "offset_step": [40]}})
+                                                      "offset_step": [40]},
+                                         "every 10": {"offset_min": [30120], "offset_max": [30200],
+                                                      "offset_step": [10]}})
         return p
+
+    def figures(self):
+        return sorted(os.path.basename(f) for f in glob.glob(os.path.join(self.tmp.name, "FIG", "*")))
 
     @staticmethod
     def reference(p, results):
@@ -269,6 +280,39 @@ class CrossCorrelate(unittest.TestCase):
             with LogCapture() as logs:
                 self.assertEqual(self.reference(p, p.cross_correlate(reference=reference)), 30100)
             self.assertEqual(logs.has("outside the loaded channels", "WARNING"), reference is not None)
+
+    def test_the_plots_are_saved(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            self.assertIsNone(p.plot_cross_correlation_heatmap(show=False))
+        self.assertTrue(logs.has("Run cross_correlate() first", "WARNING"))
+        with LogCapture():
+            p.cross_correlate(reference=30100, max_lag_seconds=1)
+            heatmap = p.plot_cross_correlation_heatmap(show=False)
+            lines = p.plot_cross_correlation_lines(show=False)
+            p.plot_cross_correlation_lines([30000, 30100], suffix="_two", title="Two", show=False)
+            p.plot_cross_correlation_heatmap(filename=os.path.join(self.tmp.name, "mine"), show=False)
+        self.assertEqual(self.figures(), ["EV_1_crosscorr.pdf", "EV_1_crosscorr.png",
+                                          "EV_1_crosscorr_lines.pdf", "EV_1_crosscorr_lines.png",
+                                          "EV_1_two_crosscorr_lines.pdf", "EV_1_two_crosscorr_lines.png"])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "mine.png")))
+        left, right, bottom, top = heatmap.axes[0].images[0].get_extent()
+        self.assertEqual((left, right, bottom, top), (-1.0, 1.0, int(30220 * 1.0213), int(30000 * 1.0213)))
+        self.assertEqual(len(lines.axes[0].get_lines()), 4)              # 3 channels and the zero-lag line
+
+    def test_missing_channels_save_a_channel_map(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            p.extract_channel_subset("every 10")                         # 30130, 30150, ... are not loaded
+        self.assertTrue(logs.has("4 requested channels were not found", "WARNING"))
+        self.assertEqual(list(p.dfdas.columns), [30120, 30140, 30160, 30180, 30200])
+        self.assertEqual(self.figures(), ["EV_1_every_10_channel_map.pdf", "EV_1_every_10_channel_map.png"])
+        fig = p.plot_channel_map([30000, 30010], [30000], filename=os.path.join(self.tmp.name, "map"),
+                                 show=False)
+        self.assertEqual(fig.axes[0].get_ylabel(), "Line start offset")
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "map.pdf")))
+        with LogCapture():
+            self.assertIsNone(p.plot_channel_map([], [30000], show=False))
 
     def test_reference_survives_a_channel_subset(self):
         p = self.processor()

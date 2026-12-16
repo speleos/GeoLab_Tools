@@ -256,7 +256,8 @@ def _band_text(freqmin, freqmax) -> str:
 class PlottingMixin:
     """The ``plot_*`` methods of DASProcessor (see the module docstring)."""
 
-    def plot_channel_map(self, offsets, original_offsets):
+    def plot_channel_map(self, offsets, original_offsets, filename=None, event=None, suffix="",
+                         show=True):
         """
         Wraps the offset range into a 2D map, `cols` columns wide, with the
         number of lines calculated automatically. One cell = one offset.
@@ -264,10 +265,20 @@ class PlottingMixin:
         - Red (2): Requested but missing
         - Blue (3): Present in original file, but not requested
         - White (0): Nothing at this offset
+
+        Args:
+            offsets: The requested channels (dfdas column numbers).
+            original_offsets: The channels present in the data.
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_channel_map``); PNG and PDF are written.
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there is nothing to plot.
         """
         if original_offsets is None or len(original_offsets) == 0 or offsets is None or len(offsets) == 0:
             logger.warning("No valid offsets are available for plotting.")
-            return
+            return None
 
         step = max(1, int(self.roi_step)) # symbol width to improve readability
 
@@ -340,8 +351,17 @@ class PlottingMixin:
             Patch(facecolor='blue', label='Present, not requested'),
         ], loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=3)
 
-        plt.tight_layout()
-        plt.show()
+        fig.tight_layout()
+        filename = filename or self._figure_filename(event, suffix, "channel_map")
+        _correlation._save(fig, filename, ("png", "pdf"), show)
+        logger.info(f"Channel map saved to {filename}.png/.pdf")
+        return fig
+
+    def _figure_filename(self, event, suffix, name):
+        """``<figures_path>/<event><suffix>_<name>``, with spaces replaced by underscores."""
+        event = event or getattr(self, "event", None) or name
+        folder = (getattr(self, "path_params", None) or {}).get("figures_path") or "./"
+        return os.path.join(folder, f"{event}{suffix}_{name}".replace(" ", "_"))
 
     def plot_nsd(self, nsd=None, labels=None, statistic="median", band=True, filename=None,
                  title=None, xlim=None, ylim=None, event=None, suffix="", show=True):
@@ -566,13 +586,26 @@ class PlottingMixin:
         logger.info(f"Beamforming map saved to {filename}.png/.pdf")
         return fig
 
-    def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r'):
+    def plot_cross_correlation_heatmap(self, vmin=None, vmax=None, cmap='RdBu_r', filename=None,
+                                       title=None, event=None, suffix="", show=True):
         """
-        Plots all cross-correlation results as a 2D heatmap/waterfall plot.
+        Plots all cross-correlation results (from ``cross_correlate``) as a 2D
+        heatmap/waterfall plot: lag against distance along the cable.
+
+        Args:
+            vmin, vmax: Colour limits (default: from the data).
+            cmap: Colour map.
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_crosscorr``); PNG and PDF are written.
+            title: Default: "DAS Cross-Correlation Matrix (Waterfall Plot)".
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there are no results.
         """
         if not hasattr(self, 'cross_correlation_results') or not self.cross_correlation_results:
             logger.warning("No cross-correlation results found. Run cross_correlate() first.")
-            return
+            return None
 
         # 1. Extract channels and sort them to ensure proper spatial ordering
         channels = sorted(list(self.cross_correlation_results.keys()))
@@ -589,7 +622,7 @@ class PlottingMixin:
         distances = [int(ch * dx) for ch in channels]
 
         # 5. Plotting
-        plt.figure(figsize=(12, 7))
+        fig, ax = plt.subplots(figsize=(12, 7))
 
         # extent defines [xmin, xmax, ymin, ymax] for the pixel mapping
         extent = [lags.min(), lags.max(), distances[-1], distances[0]]
@@ -600,24 +633,39 @@ class PlottingMixin:
             vmin = auto_min if vmin is None else vmin
             vmax = auto_max if vmax is None else vmax       
 
-        im = plt.imshow(corr_matrix, aspect='auto', extent=extent, cmap=cmap, vmin=vmin, vmax=vmax)
+        im = ax.imshow(corr_matrix, aspect='auto', extent=extent, cmap=cmap, vmin=vmin, vmax=vmax)
 
-        plt.colorbar(im, label='Cross-Correlation Amplitude')
-        plt.title('DAS Cross-Correlation Matrix (Waterfall Plot)', fontsize=14, pad=15)
-        plt.xlabel('Lag Time (seconds)', fontsize=12)
-        plt.ylabel('Distance (metres)', fontsize=12)
-        plt.grid(alpha=0.3, linestyle='--')
+        fig.colorbar(im, ax=ax, label='Cross-Correlation Amplitude')
+        ax.set_title(title or 'DAS Cross-Correlation Matrix (Waterfall Plot)', fontsize=14, pad=15)
+        ax.set_xlabel('Lag Time (seconds)', fontsize=12)
+        ax.set_ylabel('Distance (metres)', fontsize=12)
+        ax.grid(alpha=0.3, linestyle='--')
 
-        plt.tight_layout()
-        plt.show()
+        fig.tight_layout()
+        filename = filename or self._figure_filename(event, suffix, "crosscorr")
+        _correlation._save(fig, filename, ("png", "pdf"), show)
+        logger.info(f"Cross-correlation heatmap saved to {filename}.png/.pdf")
+        return fig
 
-    def plot_cross_correlation_lines(self, channels_to_plot=None):
+    def plot_cross_correlation_lines(self, channels_to_plot=None, filename=None, title=None,
+                                     event=None, suffix="", show=True):
         """
-        Plots cross-correlation functions as line graphs for specific channels.
+        Plots cross-correlation functions (from ``cross_correlate``) as line graphs for
+        specific channels.
+
+        Args:
+            channels_to_plot: dfdas column numbers (default: the first, middle and last).
+            filename: Output path without extension (default
+                ``<figures_path>/<event><suffix>_crosscorr_lines``); PNG and PDF are written.
+            title: Default: "Cross-Correlation Profiles".
+            event, suffix: For the default file name.
+            show: Call ``plt.show()``.
+
+        Returns the figure, or None when there are no results.
         """
         if not hasattr(self, 'cross_correlation_results') or not self.cross_correlation_results:
             logger.warning("No cross-correlation results found.")
-            return
+            return None
 
         # If no channels are specified, just grab 3 evenly spaced ones
         all_channels = sorted(list(self.cross_correlation_results.keys()))
@@ -625,7 +673,7 @@ class PlottingMixin:
             idx = np.linspace(0, len(all_channels) - 1, 3, dtype=int)
             channels_to_plot = [all_channels[i] for i in idx]
 
-        plt.figure(figsize=(10, 5))
+        fig, ax = plt.subplots(figsize=(10, 5))
 
         for ch in channels_to_plot:
             if ch in self.cross_correlation_results:
@@ -635,17 +683,20 @@ class PlottingMixin:
                 dx = self.dfdas.meta.get('dx', 1) if self.dfdas is not None else 1
                 distance = int(ch * dx)
 
-                plt.plot(lags, corr, label=f"Ch {ch} ({distance} m)")
+                ax.plot(lags, corr, label=f"Ch {ch} ({distance} m)")
 
-        plt.title('Cross-Correlation Profiles', fontsize=14)
-        plt.xlabel('Lag Time (seconds)', fontsize=12)
-        plt.ylabel('Correlation Amplitude', fontsize=12)
-        plt.axvline(0, color='black', linestyle=':', alpha=0.5, label='Zero Lag')
-        plt.legend(loc='upper right')
-        plt.grid(alpha=0.4)
+        ax.set_title(title or 'Cross-Correlation Profiles', fontsize=14)
+        ax.set_xlabel('Lag Time (seconds)', fontsize=12)
+        ax.set_ylabel('Correlation Amplitude', fontsize=12)
+        ax.axvline(0, color='black', linestyle=':', alpha=0.5, label='Zero Lag')
+        ax.legend(loc='upper right')
+        ax.grid(alpha=0.4)
 
-        plt.tight_layout()
-        plt.show()
+        fig.tight_layout()
+        filename = filename or self._figure_filename(event, suffix, "crosscorr_lines")
+        _correlation._save(fig, filename, ("png", "pdf"), show)
+        logger.info(f"Cross-correlation lines saved to {filename}.png/.pdf")
+        return fig
 
     def plot_channel_spectrogram(self, channel=None, segment_s=None, overlap=0.5, window="hann",
                                  fmin=None, fmax=None, freqmin=None, freqmax=None, band=None,

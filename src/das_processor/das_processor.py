@@ -1172,7 +1172,7 @@ class DASProcessor(PlottingMixin):
         missing_channels= set(offsets) - set(subset_dfdas)
         if missing_channels:
             # create a map of missing channels to their corresponding offset ranges for better clarity
-            self.plot_channel_map(offsets, original_offsets)
+            self.plot_channel_map(offsets, original_offsets, suffix=f"_{offset_range_key}")
 
             logger.warning(f"{len(missing_channels)} requested channels were not found in self.dfdas and were skipped: {sorted(list(missing_channels))}")
             logger.info(f"Successfully extracted: {len(subset_dfdas)} channels.")

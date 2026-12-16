@@ -1,6 +1,6 @@
 # Tests
 
-449 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+451 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
 `src/`, so they are not installed with the package (they are included in the source
 distribution).
 
@@ -36,7 +36,7 @@ are simply not used by the tests (see below).
 | `test_coherence.py` | 11 | coherence matrix (a pair equals `scipy.signal.coherence` averaged over the band, filtered copies and independent noise, dead channels, errors, channel selection, files, the plot) and the coherence spectrum of a pair (equal to scipy, phase gives the delay, significance level, files, multi-pair plot) |
 | `test_spectrogram.py` | 12 | spectrograms: a tone at its frequency, the noise level, a rising chirp, default segment length, the plot and its options, MiniSEED streams, traces and channel look-up, several channels in one figure |
 | `test_envelope.py` | 7 | Hilbert envelope: along time on each channel (the moveout of a burst), normalised by the channel median, kept for the plot step; the plot, its colour settings and file names; `bandpass_filter`: band, high- and low-pass amplitudes, the Nyquist limit, NaN channels, errors, the record in meta, band-pass then envelope; f-k filter and band-pass together, each removing what the other keeps |
-| `test_correlation.py` | 14 | correlation with an external signal (time conversion, input types, lag sign, alignment across sampling rates and start times, polarity, ranking, band and lag window, files, the plot), autocorrelations (tones, noise, echoes, segments, channel ranges, files, the plot), and `cross_correlate` (the reference as a fibre channel number: nearest, outside the loaded channels, after a channel subset) |
+| `test_correlation.py` | 16 | correlation with an external signal (time conversion, input types, lag sign, alignment across sampling rates and start times, polarity, ranking, band and lag window, files, the plot), autocorrelations (tones, noise, echoes, segments, channel ranges, files, the plot), and `cross_correlate` (the reference as a fibre channel number: nearest, outside the loaded channels, after a channel subset), the saved cross-correlation plots and channel map |
 | `test_beamforming.py` | 9 | beamforming: a synthetic plane wave recovered on a bent cable (back azimuth, slowness) and on a straight one (signed slowness along it), Capon output, missing coordinates, files, power maps and the 2-D plots, errors (mostly skipped without ObsPy) |
 | `test_stationxml.py` | 15 | response stages, shared objects, decimation stages, error cases |
 | `test_api.py` | 15 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on, and source-level checks that every `self.<name>` is defined and every call matches its definition |

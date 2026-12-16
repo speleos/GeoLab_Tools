@@ -84,7 +84,7 @@ When some requested channels are not loaded, the step logs them and shows a map 
 
 ![plot_channel_map](images/examples/plot_channel_map.png)
 
-Each row starts at the channel on the left axis. Green: requested and loaded; red: requested but missing; blue: loaded but not requested. The map is shown, not saved.
+Each row starts at the channel on the left axis. Green: requested and loaded; red: requested but missing; blue: loaded but not requested. File: `<figures_path>/<event>_<offset_range_key>_channel_map.png` and `.pdf` (spaces become underscores).
 
 ### `bandpass_filter`
 
@@ -327,7 +327,7 @@ Cross-correlation of every channel with a reference channel, up to `max_lag_seco
 
 ![plot_cross_correlation_lines](images/examples/plot_cross_correlation_lines.png)
 
-The steep band through zero lag is the earthquake, which crosses the cable fast; the shallow lines are the slow wave, whose lag grows by 1 s every 300 m. The line plot shows three channels (first, middle, last; `channels_to_plot` picks others). The results stay in `DAS.cross_correlation_results`; both figures are shown, not saved.
+The steep band through zero lag is the earthquake, which crosses the cable fast; the shallow lines are the slow wave, whose lag grows by 1 s every 300 m. The line plot shows three channels (first, middle, last; `channels_to_plot` picks others). The results stay in `DAS.cross_correlation_results`. Files: `<figures_path>/<event><suffix>_crosscorr.png` and `_crosscorr_lines.png`, each with a `.pdf`.
 
 ### `calculate_autocorrelation` and `plot_autocorrelation`
 
