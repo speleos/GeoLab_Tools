@@ -2407,6 +2407,76 @@ class DASProcessor(PlottingMixin):
         logger.info(f"Normalized {data.shape[1]} traces by their {normalization_strategy}.")
         return True
 
+    def bandpass_filter(self, freqmin=None, freqmax=None, order=4, taper=0.05):
+        """Zero-phase Butterworth band-pass of every channel of ``self.dfdas``, in place.
+
+        Args:
+            freqmin, freqmax: Corners in Hz. With only ``freqmin`` it is a high-pass,
+                with only ``freqmax`` a low-pass; a ``freqmax`` at or above the Nyquist
+                frequency is dropped.
+            order: Butterworth order. The filter runs forwards and backwards
+                (``scipy.signal.sosfiltfilt``), so there is no phase shift and the
+                effective order is twice this.
+            taper: Fraction of the record tapered (Tukey window) at each end, after
+                removing each channel's mean, to limit edge effects; 0 for none.
+
+        Channels with NaN or inf samples are left unchanged, with a warning. The filter is
+        described in ``self.dfdas.meta["filters"]`` (a text, "; " between filters, so it
+        is kept in the HDF5 header).
+
+        Returns True, or False when no data is loaded.
+
+        Raises:
+            ValueError: no corner given, corners in the wrong order or not below the
+                Nyquist frequency, or ``taper`` outside [0, 0.5].
+        """
+        if self.dfdas is None:
+            logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
+            return False
+        fs = 1.0 / float(self.dfdas.meta["dt"])
+        nyq = fs / 2
+        if freqmax is not None and freqmax >= nyq:
+            logger.warning(f"freqmax {freqmax:g} Hz is not below the Nyquist frequency ({nyq:g} Hz): "
+                           "no low-pass.")
+            freqmax = None
+        if not freqmin and freqmax is None:
+            raise ValueError("give freqmin, freqmax or both")
+        if freqmin and (freqmin >= nyq or (freqmax is not None and freqmin >= freqmax)):
+            raise ValueError(f"freqmin {freqmin:g} Hz must be below freqmax and the Nyquist "
+                             f"frequency ({nyq:g} Hz)")
+        if not 0 <= taper <= 0.5:
+            raise ValueError(f"taper must be in [0, 0.5], not {taper}")
+        if freqmin and freqmax is not None:
+            sos = sps.butter(order, [freqmin, freqmax], btype="band", fs=fs, output="sos")
+            band = f"{freqmin:g}-{freqmax:g} Hz"
+        elif freqmin:
+            sos = sps.butter(order, freqmin, btype="high", fs=fs, output="sos")
+            band = f"above {freqmin:g} Hz"
+        else:
+            sos = sps.butter(order, freqmax, btype="low", fs=fs, output="sos")
+            band = f"below {freqmax:g} Hz"
+
+        data = self.dfdas.to_numpy(dtype=np.float64)
+        good = np.isfinite(data).all(axis=0)
+        if not good.all():
+            channels = np.asarray(self.dfdas.columns)[~good]
+            logger.warning(f"{(~good).sum()} of {good.size} channels have NaN or inf samples "
+                           f"(e.g. channel {channels[0]}): left unfiltered.")
+        x = data[:, good]
+        x = x - x.mean(axis=0)
+        if taper:
+            x = x * sps.windows.tukey(x.shape[0], alpha=2 * taper)[:, None]
+        data[:, good] = sps.sosfiltfilt(sos, x, axis=0)
+
+        dtype = self.dfdas.dtypes.iloc[0] if np.issubdtype(self.dfdas.dtypes.iloc[0], np.floating) else np.float64
+        meta = self.dfdas.meta.copy()
+        record = f"bandpass {band}, Butterworth order {order}, zero phase, taper {taper:g}"
+        meta["filters"] = "; ".join(filter(None, [meta.get("filters"), record]))  # a string, for HDF5
+        self.dfdas = DASDataFrame(data.astype(dtype, copy=False), index=self.dfdas.index,
+                                  columns=self.dfdas.columns, meta=meta)
+        logger.info(f"Band-pass {band} (Butterworth, order {order}, zero phase) on {good.sum()} channels.")
+        return True
+
     def decimate_dfdas(self, factors=None):
         """
         Decimates self.dfdas based on the decimation factors provided in configuration.

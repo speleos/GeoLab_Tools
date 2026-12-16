@@ -110,6 +110,7 @@ Defines one dictionary called `sources`, with one entry per event. See the next 
 | `EXTERNAL_CORRELATION` | load | `correlate_external` with an external MiniSEED file (a hydrophone, say: replace the placeholder path), then `plot_external_correlation` |
 | `EQ_RECORD_SECTION` | load (earthquake) | Decimation; `plot_record_sections` with AGC and the T phase (and the location map); `plot_seismic_enhanced`, `plot_seismic_zoom`, `plot_seismic_2d`; then `fk_filter` and `plot_seismic_section` of the filtered data |
 | `EQ_FK_ENVELOPE` | load (earthquake) | Decimation; `fk_filter` (above 1400 m/s); `calculate_hilbert_envelope`; `plot_hilbert_envelope`. See [Envelope](#envelope) |
+| `EQ_BANDPASS_ENVELOPE` | load (earthquake) | Decimation; `bandpass_filter` (2-10 Hz); `calculate_hilbert_envelope`; `plot_hilbert_envelope` |
 | `cross_correlation` | load | Four hours, decimated by 100; `cross_correlate` against a reference channel, with the heatmap and line plots |
 | `DECIMATE_MSEED` | time_lapse | 13 days in one-day windows: decimation and one MiniSEED file per channel |
 | `S3 download` | s3_download | Downloads the raw files of an interval from S3 |
@@ -117,7 +118,7 @@ Defines one dictionary called `sources`, with one entry per event. See the next 
 | `DELETE_RAW` | delete_data | Lists the raw files of an interval (a dry run) |
 | `SUBSET` | load | `extract_channel_subset` of an `offset_ranges` entry, saved as HDF5 (`save_dfdas_file`) and CSV (`dfdas_to_csv`) |
 
-Some steps change the data in place (`decimate_dfdas`, `normalize_traces`, `fk_filter`, `extract_channel_subset`), so the steps after them see the changed data; and a step that fails stops the rest of its event. That is why normalisation, the f-k filter and the steps that need files of your own (whale templates, an external record) sit in events of their own or at the end of a chain.
+Some steps change the data in place (`decimate_dfdas`, `bandpass_filter`, `normalize_traces`, `fk_filter`, `extract_channel_subset`), so the steps after them see the changed data; and a step that fails stops the rest of its event. That is why normalisation, the f-k filter and the steps that need files of your own (whale templates, an external record) sit in events of their own or at the end of a chain.
 
 ## Defining an event with processing steps
 
@@ -240,6 +241,7 @@ Commonly used operations:
 | Operation | Main arguments | What it does |
 |---|---|---|
 | `decimate_dfdas` | `factors` (list, e.g. `[2]` or `[5, 2]`) | Anti-aliased decimation of `dfdas`. Without `factors`, uses `freq_params["decimation_factor"]` |
+| `bandpass_filter` | `freqmin`, `freqmax`, `order` (4), `taper` (0.05) | Zero-phase Butterworth band-pass of `dfdas`, in place (one corner: a high- or low-pass); channels with NaN are left unchanged; the filter is recorded in `dfdas.meta["filters"]` |
 | `normalize_traces` | `normalization_strategy` (`"rms"`, default, or `"std"`) | Divides every channel by its own RMS or standard deviation (NaNs ignored); all-zero or all-NaN channels are left unchanged. The data become dimensionless, so export float, not int32, MiniSEED afterwards |
 | `calculate_nsd` | `channel_range`, `segment_s` (10), `overlap` (0.5), `window` (`"hann"`), `percentiles` (`[10, 90]`), `output_dir`, `write` (True) | Noise spectral density per channel set, one file per set; returns the files (the tables with `write=False`); see [Noise spectral density](#noise-spectral-density) |
 | `plot_nsd` | `nsd`, `labels`, `statistic`, `band`, `filename`, `title`, `xlim`, `ylim` | Plots NSD files or tables in one figure, one colour each; without `nsd`, the last `calculate_nsd` |
@@ -405,6 +407,19 @@ The envelope follows whatever energy is in the data, so filter first to look at 
 ```
 
 Note: the f-k filter acts on the apparent (phase) velocity along the cable; `vmax` adds an upper limit, and `taper` reduces the leakage from the edges of the record.
+
+To select a frequency band instead, put `bandpass_filter` before the envelope, as in the template event `EQ_BANDPASS_ENVELOPE`:
+
+```python
+"process_chain": [
+    {"operation": "decimate_dfdas", "params": {"factors": [5]}},
+    {"operation": "bandpass_filter", "params": {"freqmin": 2, "freqmax": 10, "order": 4, "taper": 0.05}},
+    {"operation": "calculate_hilbert_envelope", "params": {}},
+    {"operation": "plot_hilbert_envelope", "params": {"vmin": 0.7, "vmax": 2, "cmap": "Greys"}},
+],
+```
+
+`bandpass_filter` is a zero-phase Butterworth filter (`scipy.signal.sosfiltfilt`, so the effective order is twice `order`), applied after removing each channel's mean and tapering `taper` of the record at each end. With only `freqmin` it is a high-pass, with only `freqmax` a low-pass. It changes `DAS.dfdas`, so every later step of the chain sees the filtered data. The two filters can also be combined: `fk_filter` then `bandpass_filter` keeps one band of the fast waves.
 
 #### Noise spectral density
 
@@ -965,6 +980,11 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.26** (December 2026)
+
+- `bandpass_filter`: zero-phase Butterworth band-pass (or high/low-pass) of `dfdas`, in place, as a process-chain step; recorded in `dfdas.meta["filters"]`.
+- New template event `EQ_BANDPASS_ENVELOPE`: `bandpass_filter` (2-10 Hz), `calculate_hilbert_envelope`, `plot_hilbert_envelope`.
 
 **0.4.25** (December 2026)
 
