@@ -187,7 +187,8 @@ sources={
 	"window_duration": 14400,
 	'process_chain':[
 		{"operation":'decimate_dfdas', "params":{"factors": [10,10]}}, # decimating 100 times, in two steps
-		{"operation":'cross_correlate', "params":{"reference": 7000, "max_lag_seconds": 1}},
+		{"operation":'cross_correlate', "params":{"reference": 35000, "max_lag_seconds": 1}},  # reference: fibre channel
+		                                                     # number (dfdas column), here ROI channel 7000 x roi_step 5
 		{"operation":'plot_cross_correlation_heatmap', "params":{}},  # every channel against lag
 		{"operation":'plot_cross_correlation_lines', "params":{}},  # 3 evenly spaced channels, or
 		                                                           # "channels_to_plot": [...]

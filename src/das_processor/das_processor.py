@@ -1578,29 +1578,40 @@ class DASProcessor(PlottingMixin):
     
     def cross_correlate(self, reference=None, max_lag_seconds=10):
         """
-        Cross-correlates all traces in self.dfdas and stores results in self.cross_correlation_results.
+        Cross-correlates all traces in self.dfdas with a reference channel and stores the
+        results in self.cross_correlation_results (``{channel: {"correlation", "lags"}}``).
+
+        Args:
+            reference: Position of the reference channel along the cable, as a fibre
+                channel number: the number in the dfdas column labels (distance
+                ``reference * dx`` metres). These numbers stay with the data through
+                ``extract_channel_subset``, decimation and the filters. Not loaded: the
+                nearest loaded channel, with a warning. Outside the loaded channels, or
+                None: the middle channel.
+            max_lag_seconds: Lags kept on each side of zero.
         """
         if self.dfdas is None:
             logger.warning("No data is loaded. Run load_dfdas_file() first.")
             return None
         else:
             logger.info("Performing cross-correlation on self.dfdas.")
-        
-        if reference is None:
-            num_channels = len(self.dfdas.columns)
-            reference_idx= (num_channels - 1) // 2
-        else:
-            reference= int(reference/self.roi_step) # Convert from channel number to index based on roi_step
-            if reference >= len(self.dfdas.columns) or reference < -len(self.dfdas.columns):  # the negative index allows counting from the end, but it should still be within bounds
-                logger.warning(f"Reference channel index {reference} is out of bounds. Defaulting to middle channel.")
-                num_channels = len(self.dfdas.columns)
-                reference_idx = (num_channels - 1) // 2
+
+        columns = np.asarray(self.dfdas.columns, dtype=float)
+        reference_idx = (len(columns) - 1) // 2
+        if reference is not None:
+            if columns.min() <= reference <= columns.max():
+                reference_idx = int(np.argmin(np.abs(columns - reference)))
+                if columns[reference_idx] != reference:
+                    logger.warning(f"Reference channel {reference:g} is not loaded: using the "
+                                   f"nearest channel, {self.dfdas.columns[reference_idx]}.")
             else:
-                reference_idx = reference
+                logger.warning(f"Reference channel {reference:g} is outside the loaded channels "
+                               f"({self.dfdas.columns[0]}-{self.dfdas.columns[-1]}). "
+                               "Defaulting to the middle channel.")
 
         reference_channel = self.dfdas.columns[reference_idx]
         channel_distance = int(reference_channel * self.dfdas.meta['dx'])
-        logger.info(f"Using channel no. {reference_idx} as the reference channel for cross-correlation.")
+        logger.info(f"Using channel {reference_channel} as the reference channel for cross-correlation.")
         logger.info(f"Distance for reference channel: {channel_distance} metres.")
 
         self.cross_correlation_results = {}

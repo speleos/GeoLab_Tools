@@ -270,7 +270,7 @@ Commonly used operations:
 | `plot_channels_spectrogram` | `channels`, `n_channels` (4), `common_scale` (True), `waveforms` (False), and those of `plot_channel_spectrogram` | Spectrograms of several channels in one figure; see [Spectrograms of several channels](#spectrograms-of-several-channels) |
 | `calculate_hilbert_envelope` | `params` (`envelope_cmap`, `envelope_vmin`, `envelope_vmax` for the plot) | Envelope of every channel (Hilbert transform along time), divided by the channel's median; kept in `DAS.hilbert_envelope`; see [Envelope](#envelope) |
 | `plot_hilbert_envelope` | `data`, `filename`, `title`, `cmap`, `vmin`, `vmax`, `log` (True) | Image of the envelope against cable distance and time |
-| `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference`, `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
+| `cross_correlate`, `plot_cross_correlation_heatmap`, `plot_cross_correlation_lines` | `reference` (fibre channel number, as in the `dfdas` columns), `max_lag_seconds`, ... | Cross-correlation of all channels and plots |
 | `plot_record_sections` | `dataset`, `agc`, `agc_window_s`, `t_phase`, `freqmin`, `freqmax` | Cable record section with theoretical phase curves; with `exec_params["plot_land_station"]` the land station is drawn beside it, and with `plot_stack` as well, four stacks of cable traces. See [Record section options](#record-section-options) |
 | `detect_whales` | `species`, `template`, `detection_mode`, `detection`, `spectrogram`, ... | Baleen whale call detection; see [Whale call detection](#whale-call-detection) |
 | `plot_whale_envelope` | `cmap`, `vmin`, `vmax`, `log`, `mark_channel`, `filename`, `title` | The envelope image beside the spectrogram of the whale-detection channel, with the detections; see [Detections on the envelope](#detections-on-the-envelope) |
@@ -1026,6 +1026,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.33** (December 2026)
+
+- `cross_correlate`: `reference` is the fibre channel number of the reference channel, as in the `dfdas` column labels (its position along the cable, `reference × dx` metres), and is found among the loaded channels, the nearest one when it is not loaded. It was divided by `roi_step` and used as a column index, which was only right when the loaded channels started at channel 0. The `cross_correlation` template now gives `reference: 35000` (ROI channel 7000 × 5).
 
 **0.4.32** (December 2026)
 

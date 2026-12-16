@@ -1,5 +1,5 @@
 """Correlation with an external signal (time alignment, lags, polarity, inputs, files,
-plot) and autocorrelations."""
+plot), autocorrelations, and cross-correlation against a reference channel."""
 import glob
 import os
 import tempfile
@@ -229,6 +229,57 @@ class Autocorrelation(unittest.TestCase):
         with LogCapture():
             self.assertIsNone(p.calculate_autocorrelation(1.0))
             self.assertIsNone(p.plot_autocorrelation(show=False) if p.autocorrelation is None else None)
+
+
+class CrossCorrelate(unittest.TestCase):
+    """12 channels of independent noise, fibre channels 30000-30220 in steps of 20 (a ROI
+    step of 5 that the reference must not depend on)."""
+
+    def processor(self):
+        frame = das_frame(n_ch=12, n_s=2000, dt_s=0.01, dx=1.0213, first_channel=30000, step=20,
+                          amplitude=1.0)
+        p = dp.DASProcessor.__new__(dp.DASProcessor)
+        p.__dict__.update(exec_params={}, event="EV", dfdas=frame, roi_step=5, dfdas_offsets=None,
+                          offset_ranges={"every 40": {"offset_min": [30120], "offset_max": [30200],
+                                                      "offset_step": [40]}})
+        return p
+
+    @staticmethod
+    def reference(p, results):
+        """The channel whose zero-lag correlation is its own energy: the reference."""
+        found = [ch for ch, r in results.items()
+                 if np.isclose(r["correlation"][np.flatnonzero(r["lags"] == 0)[0]],
+                               np.sum(p.dfdas[ch].to_numpy(dtype=float) ** 2), rtol=1e-4)]
+        return found[0] if len(found) == 1 else found
+
+    def test_reference_is_the_channel_number_along_the_cable(self):
+        p = self.processor()
+        with LogCapture() as logs:
+            results = p.cross_correlate(reference=30160, max_lag_seconds=2)
+        self.assertEqual(self.reference(p, results), 30160)
+        self.assertTrue(logs.has("Distance for reference channel: 30802 metres", "INFO"))
+        self.assertEqual(sorted(results), list(p.dfdas.columns))
+        self.assertAlmostEqual(results[30000]["lags"].max(), 2.0)
+
+        with LogCapture() as logs:                                   # not loaded: the nearest one
+            self.assertEqual(self.reference(p, p.cross_correlate(reference=30147)), 30140)
+        self.assertTrue(logs.has("Reference channel 30147 is not loaded: using the nearest channel, 30140",
+                                 "WARNING"))
+        for reference in (None, 6032, 40000):                        # none or outside: the middle one
+            with LogCapture() as logs:
+                self.assertEqual(self.reference(p, p.cross_correlate(reference=reference)), 30100)
+            self.assertEqual(logs.has("outside the loaded channels", "WARNING"), reference is not None)
+
+    def test_reference_survives_a_channel_subset(self):
+        p = self.processor()
+        with LogCapture():
+            p.extract_channel_subset("every 40")
+            self.assertEqual(list(p.dfdas.columns), [30120, 30160, 30200])
+            self.assertEqual(p.dfdas.meta["dx"], 1.0213)
+            self.assertEqual(self.reference(p, p.cross_correlate(reference=30160)), 30160)
+        p.dfdas = None
+        with LogCapture():
+            self.assertIsNone(p.cross_correlate(reference=30160))
 
 
 if __name__ == "__main__":

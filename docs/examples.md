@@ -311,7 +311,7 @@ Two channels 204 m apart are coherent where the earthquake and the slow wave hav
 
 ### `cross_correlate`, `plot_cross_correlation_heatmap` and `plot_cross_correlation_lines`
 
-Cross-correlation of every channel with a reference channel (`reference`, default the middle one), up to `max_lag_seconds`.
+Cross-correlation of every channel with a reference channel, up to `max_lag_seconds`. `reference` is the reference's position along the cable as a fibre channel number, the number in the `dfdas` column labels (at `reference × dx` metres); these numbers stay with the data through channel subsets, decimation and the filters. A channel that is not loaded is replaced by the nearest one; with no `reference`, or one outside the loaded channels, the middle channel is used.
 
 ```python
 "process_chain": [
