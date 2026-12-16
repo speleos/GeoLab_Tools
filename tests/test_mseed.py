@@ -224,6 +224,28 @@ class Writing(Converter):
         folder = os.path.dirname(stream[0].written[0][0])
         self.assertEqual(os.path.relpath(folder, p.path_params["MSEED_path"]).replace(os.sep, "/"), "int32/2023.318_int")
 
+    def test_a_missing_folder_is_created_and_one_that_cannot_be_stops_the_step(self):
+        frame = das_frame(first_channel=100, step=3)
+        for write in (True, "channels"):
+            with self.subTest(write=write):
+                p = self.processor(frame)
+                p.path_params["MSEED_path"] = os.path.join(self.tmp.name, f"new_{write}", "deeper")
+                with LogCapture() as logs:
+                    p.dfdas_to_mseed("EV 1", write=write)
+                self.assertTrue(os.path.isdir(p.path_params["MSEED_path"]))
+                self.assertTrue(logs.has("Created the MiniSEED folder", "INFO"))
+        blocker = os.path.join(self.tmp.name, "a_file")
+        open(blocker, "w").close()
+        p = self.processor(frame)
+        p.path_params["MSEED_path"] = os.path.join(blocker, "ms")           # under a file: cannot exist
+        with self.assertRaisesRegex(OSError, "Cannot create the MiniSEED folder"):
+            p.dfdas_to_mseed("EV 1", write="channels")
+        self.assertIsNone(p.mseed_stream, "stopped before the conversion")
+        p.path_params["MSEED_path"] = None
+        with self.assertRaisesRegex(ValueError, "MSEED_path"):
+            p.dfdas_to_mseed("EV 1", write=True)
+        p.dfdas_to_mseed("EV 1")                                           # in memory: no folder needed
+
     def test_an_unrecognised_write_value_writes_nothing(self):
         p, stream = self.convert(write="bogus")
         self.assertEqual(stream.written, [])

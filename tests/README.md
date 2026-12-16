@@ -1,6 +1,6 @@
 # Tests
 
-448 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+449 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
 `src/`, so they are not installed with the package (they are included in the source
 distribution).
 
@@ -29,7 +29,7 @@ are simply not used by the tests (see below).
 | `test_process_events.py` | 28 | event modes, skipped events, S3 download, `run_process_chain` parameter injection, duplicate log lines, `validate_sources` and the checks before a run |
 | `test_convert_sources.py` | 28 | converting an older `sources.py`: fields moved into `earthquake`, renamed process-chain operations, comments and layout kept, warnings, files, backups and the `convert-sources` command, the automatic update in `load_config` and `create_global_params` |
 | `test_maps.py` | 16 | event map: extent, reading netCDF-3 and netCDF4 grids (subset, decimation, 0-360 longitudes, fill values), colours; the drawing itself when cartopy is installed |
-| `test_mseed.py` | 17 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes |
+| `test_mseed.py` | 18 | `dfdas_to_mseed`: trace fields, int32 scaling and overflow, the three write modes, the output folder (created, or an error) |
 | `test_su.py` | 15 | Seismic Unix and SEG-Y: header byte offsets (SU's `segy.h`, SEG-Y rev 1 binary header), both SU byte orders, the SEG-Y file layout, limits, and every header word `dfdas_to_su` sets |
 | `test_normalize.py` | 4 | `normalize_traces`: RMS and standard deviation per channel (as pandas), dead and NaN traces, unknown strategy, metadata kept |
 | `test_nsd.py` | 11 | noise spectral density: level of white noise, a tone at its frequency, files and metadata, globs, channel-range sets (step, NaN channels, empty sets), tables without files, the plot from files, tables or both |

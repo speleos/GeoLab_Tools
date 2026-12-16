@@ -474,7 +474,7 @@ XX.30639..HSF | 2026-04-13T08:30:00.000000Z - 2026-04-13T08:30:59.990000Z | 100.
 XX.36746..HSF | 2026-04-13T08:30:00.000000Z - 2026-04-13T08:30:59.990000Z | 100.0 Hz, 6000 samples
 ```
 
-File: `<MSEED_path>/<event>_100.0Hz.mseed` (14.7 MB). The network, channel and location come from `trace_header`; each station code is the channel's distance along the cable in metres. `dType="int"` scales the data to int32 counts.
+File: `<MSEED_path>/<event>_100.0Hz.mseed` (14.7 MB); `MSEED_path` is created when it does not exist, and the step stops with an error when it cannot be. The network, channel and location come from `trace_header`; each station code is the channel's distance along the cable in metres. `dType="int"` scales the data to int32 counts.
 
 ### `decimate_st`
 

@@ -1027,6 +1027,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.35** (December 2026)
+
+- `dfdas_to_mseed`: with `write` True, `"stream"` or `"channels"`, `path_params["MSEED_path"]` is created when it does not exist. When it cannot be created, or is not set, the step stops with an error before converting anything.
+
 **0.4.34** (December 2026)
 
 - `plot_record_sections`: `exec_params["land_station"]` is optional. Without it, or without its coordinates, the time window starts `window_in` before the first P at the cable station (`exec_params["station"]`), and with `plot_land_station` on the land-station panel is skipped with a warning. The 1200 dpi is set on the record-section figure only: `plt.rcParams["figure.dpi"]` is no longer changed for every later figure.

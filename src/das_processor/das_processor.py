@@ -1492,6 +1492,24 @@ class DASProcessor(PlottingMixin):
         tr.write(full_path, format='MSEED',reclen=512)#,encoding='STEIM1')
         logger.info(f'wrote file {full_path} julian_date={self.exec_params.get("julian_date")}')
 
+    def _mseed_folder(self) -> str:
+        """``path_params["MSEED_path"]``, created when it does not exist.
+
+        Raises:
+            ValueError: MSEED_path is not set.
+            OSError: the folder cannot be created (e.g. no permission, or a file of that name).
+        """
+        folder = self.path_params.get("MSEED_path")
+        if not folder:
+            raise ValueError("path_params['MSEED_path'] is not set: nowhere to write the MiniSEED files.")
+        if not os.path.isdir(folder):
+            try:
+                os.makedirs(folder, exist_ok=True)
+            except OSError as e:
+                raise OSError(f"Cannot create the MiniSEED folder {folder}: {e}") from e
+            logger.info(f"Created the MiniSEED folder {folder}")
+        return folder
+
     def _write_mseed(self, write: bool | str, filename: str | None, event: str, dType: str | None) -> None:
         """Write ``self.mseed_stream`` as one file (``write`` True or 'stream'), as one
         file per channel ('channels'), or not at all (falsy)."""
@@ -1523,7 +1541,8 @@ class DASProcessor(PlottingMixin):
         Args:
             event: Event name, used in the default file name.
             write: True or 'stream' writes one file, 'channels' one file per channel,
-                   False keeps the stream in memory only.
+                   False keeps the stream in memory only. ``path_params["MSEED_path"]``
+                   is created when it does not exist.
             format: Unused; kept for compatibility.
             dType: "int" scales the data to int32 counts using ``int_resolution``;
                    anything else keeps float data.
@@ -1537,7 +1556,9 @@ class DASProcessor(PlottingMixin):
             The Stream, or None if no data is loaded.
 
         Raises:
-            ValueError: unknown ``int_resolution``, or data that overflows int32.
+            ValueError: unknown ``int_resolution``, data that overflows int32, or no
+                ``MSEED_path`` to write to.
+            OSError: ``MSEED_path`` does not exist and cannot be created.
         """
         # Short aliases for cleaner code
         th = self.trace_header[self.network]
@@ -1545,6 +1566,9 @@ class DASProcessor(PlottingMixin):
         if self.dfdas is None:
             logger.warning("No data loaded in self.dfdas. Run load_dfdas_file() first.")
             return None
+
+        if write in ('stream', True, 'channels'):
+            self._mseed_folder()             # before the conversion: stop here if it cannot exist
 
         # reset decimation history for mseed output
         self._reset_decimation_history(domain='stream')
