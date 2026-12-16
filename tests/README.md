@@ -1,6 +1,6 @@
 # Tests
 
-432 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
+433 unit tests, about 6 seconds, standard library `unittest` only. They live here, outside
 `src/`, so they are not installed with the package (they are included in the source
 distribution).
 
@@ -39,7 +39,7 @@ are simply not used by the tests (see below).
 | `test_beamforming.py` | 9 | beamforming: a synthetic plane wave recovered on a bent cable (back azimuth, slowness) and on a straight one (signed slowness along it), Capon output, missing coordinates, files, power maps and the 2-D plots, errors (mostly skipped without ObsPy) |
 | `test_stationxml.py` | 15 | response stages, shared objects, decimation stages, error cases |
 | `test_api.py` | 15 | the package root (`__all__` resolves, lazy loading, `import *`), names re-exported from `das_processor.das_processor`, signatures chain steps rely on, and source-level checks that every `self.<name>` is defined and every call matches its definition |
-| `test_config.py` | 14 | `das-processor init`, template loading (and that the template events validate), whale templates, what the wheel will contain |
+| `test_config.py` | 15 | `das-processor init`, template loading (and that the template events validate and their process chains name existing methods and parameters), whale templates, what the wheel will contain |
 | `test_coords.py` | 16 | coordinate cache (read once, edits noticed), azimuth, station names, coordinate degrading, the `earthquake` dict and the old layout |
 | `test_filters_scaling.py` | 9 | int32 checks, FIR and Chebyshev design, zero-phase low-pass |
 | `test_logging.py` | 9 | console/file levels from `verbose`, TRACE level, handlers |

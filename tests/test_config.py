@@ -101,6 +101,25 @@ class LoadConfig(ConfigCase):
         _, sources = config.load_config(self.dest)
         self.assertEqual(dp.validate_sources(sources), {})
 
+    def test_the_template_process_chains_use_existing_methods_and_parameters(self):
+        # run_process_chain drops parameters a method does not take, so a typo would go unnoticed
+        import inspect
+        from importlib import import_module
+        dp = import_module(f"{pkg.name}.das_processor")
+        self.quiet(config.init_config, self.dest)
+        _, sources = config.load_config(self.dest)
+        problems = []
+        for name, event in sources.sources.items():
+            for step in event.get("process_chain", []):
+                method = getattr(dp.DASProcessor, step["operation"], None)
+                if method is None:
+                    problems.append(f"{name}: no method {step['operation']}")
+                    continue
+                accepted = inspect.signature(method).parameters
+                problems += [f"{name}: {step['operation']} takes no {key!r}"
+                             for key in step.get("params", {}) if key not in accepted]
+        self.assertEqual(problems, [])
+
     def test_missing_files_give_a_helpful_error(self):
         with self.assertRaises(FileNotFoundError) as caught:
             config.load_config(self.dest)

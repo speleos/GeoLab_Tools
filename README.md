@@ -928,6 +928,11 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.22** (December 2026)
+
+- The `sources.py` template now uses every analysis added in 0.4.x: `EQ_20260413` also writes the record as Seismic Unix and SEG-Y (`dfdas_to_su`), and a new `NOISE` event calculates and plots the noise spectral density (`calculate_nsd`, `plot_nsd`), then normalises the traces (`normalize_traces`) and plots their spectrograms.
+- A test checks that the template's process chains name existing methods and parameters.
+
 **0.4.21** (December 2026)
 
 - The `sources.py` template's `EQ_20260413` event also beamforms the loaded channels along the cable in 2-10 Hz (`beamform` with `geometry="line"`) and plots the result against time and the power against slowness (`plot_beamforming`, `plot_beamforming_map`).

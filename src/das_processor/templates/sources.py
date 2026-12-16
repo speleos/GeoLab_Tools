@@ -25,6 +25,9 @@ sources={
 	'process_chain':[
 		{"operation":'decimate_dfdas', "params":{"factors": [2]}},
 		{"operation":'plot_seismic_section', "params":{}},
+		{"operation":'dfdas_to_su', "params":{}},  # Seismic Unix file: cable distance, receiver coordinates
+		                                          # and the epicentre in the trace headers
+		{"operation":'dfdas_to_su', "params":{"segy": True}},  # the same as SEG-Y rev 1
 		{"operation":'plot_channel_spectrogram', "params":{"fmax": 50}},  # first loaded channel, or "channel": N
 		{"operation":'plot_channels_spectrogram', "params":{"n_channels": 4,  # evenly spaced along the cable,
 		                                                    "fmax": 50, "waveforms": True}},  # or "channels": [...]
@@ -44,6 +47,20 @@ sources={
 		                                                          # coordinates CSV of path_params
 		{"operation":'plot_beamforming', "params":{}},      # power, slowness and velocity against time
 		{"operation":'plot_beamforming_map', "params":{}},  # power against time and slowness along the cable
+		]
+	},
+
+"NOISE": # ambient noise: noise spectral density, then normalised traces
+	{"start_time": '2026-04-13 03:00:00.0',
+	"window_in": 0, "window_duration": 600, "GPS": True, "channel_ranges": 'mseed_A',
+	'process_chain':[
+		{"operation":'decimate_dfdas', "params":{"factors": [5]}},
+		{"operation":'calculate_nsd', "params":{"segment_s": 10}},  # one set per triplet of the event's
+		                                                           # channel_ranges (or "channel_range": ...)
+		{"operation":'plot_nsd', "params":{}},  # median and 10-90 percentiles of each set
+		{"operation":'normalize_traces', "params":{"normalization_strategy": 'rms'}},  # or 'std'; changes the data,
+		                                                                               # so it comes after the NSD
+		{"operation":'plot_channels_spectrogram', "params":{"n_channels": 4}},  # normalised levels, comparable
 		]
 	},
 
