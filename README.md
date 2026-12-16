@@ -928,6 +928,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.24** (December 2026)
+
+- The `sources.py` template now shows every process-chain step: `EQ_RECORD_SECTION` adds `plot_seismic_enhanced`, `plot_seismic_zoom`, `plot_seismic_2d`, `calculate_hilbert_envelope`, and `fk_filter` followed by `plot_seismic_section`; `cross_correlation` adds `plot_cross_correlation_heatmap` and `plot_cross_correlation_lines`; `SUBSET` saves the subset with `save_dfdas_file` and `dfdas_to_csv`.
+
 **0.4.23** (December 2026)
 
 - The `sources.py` template has a new example event, `WHALES`: fin whale calls with `detect_whales` (automatic channel choice, 15-25 Hz detection band) after decimation. The call template must be in the working folder (`init_whale_templates()`).

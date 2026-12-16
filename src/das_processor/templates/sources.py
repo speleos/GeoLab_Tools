@@ -104,6 +104,18 @@ sources={
 		{"operation":'decimate_dfdas', "params":{"factors": [5]}},
 		{"operation":'plot_record_sections', "params":{"agc": True, "t_phase": True,   # AGC and T phase,
 		                                               "freqmin": 0.5, "freqmax": 20}},  # as plot_seismic_enhanced
+		# the other section plots, between start_offset_km and end_offset_km along the cable
+		{"operation":'plot_seismic_enhanced', "params":{"start_offset_km": 30.8, "end_offset_km": 50.0,  # wiggles,
+		                                                "channel_step": 8, "max_time_s": 40}},  # heatmap and stack
+		{"operation":'plot_seismic_zoom', "params":{"start_offset_km": 30.8, "end_offset_km": 50.0,
+		                                            "t_min": 5, "t_max": 30}},  # zoom on the P and S arrivals
+		{"operation":'plot_seismic_2d', "params":{"start_offset_km": 30.8, "end_offset_km": 50.0,
+		                                          "max_time_s": 45}},  # the section as an image
+		{"operation":'calculate_hilbert_envelope', "params":{}},  # signal envelope (colours: exec_params
+		                                                         # envelope_cmap, envelope_vmin, envelope_vmax)
+		# last, as it changes the data in place: keep apparent velocities above 1400 m/s, then plot again
+		{"operation":'fk_filter', "params":{"vmin": 1400, "taper": 0.1}},
+		{"operation":'plot_seismic_section', "params":{"start_offset_km": 30.8}},  # the f-k filtered section
 		]
 	},
 
@@ -117,6 +129,9 @@ sources={
 	'process_chain':[
 		{"operation":'decimate_dfdas', "params":{"factors": [10,10]}}, # decimating 100 times, in two steps
 		{"operation":'cross_correlate', "params":{"reference": 7000, "max_lag_seconds": 1}},
+		{"operation":'plot_cross_correlation_heatmap', "params":{}},  # every channel against lag
+		{"operation":'plot_cross_correlation_lines', "params":{}},  # 3 evenly spaced channels, or
+		                                                           # "channels_to_plot": [...]
 		]
 	},
 
@@ -168,6 +183,8 @@ sources={
 	"window_duration": 30,
 	'process_chain':[
 		{"operation":'extract_channel_subset', "params":{"offset_range_key": "test"}},
+		{"operation":'save_dfdas_file', "params":{}},  # the subset as HDF5 in events_path
+		{"operation":'dfdas_to_csv', "params":{}},     # and as CSV in csv_out_path
 		]
 	},
 }
