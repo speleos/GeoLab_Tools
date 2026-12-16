@@ -138,8 +138,7 @@ def global_params(workdir):
         os.makedirs(folder, exist_ok=True)
     paths["coords_DAS"] = "roi_chan_lat_long_depth_dist.csv"
     return {
-        "exec_params": {"network": "XX", "verbose": False, "station": "SYN1",
-                        "land_station": "SYN1"},
+        "exec_params": {"network": "XX", "verbose": False, "station": "SYN1"},
         "path_params": paths,
         "channel_ranges": {                                    # ROI channels (column / roi_step)
             "all": {"channel_min": [6000], "channel_max": [7196], "channel_step": [4]},
@@ -385,8 +384,8 @@ def run(name, t, data):
             q.run_process_chain()
             before = q.dfdas
         show, plt.show = plt.show, _ShowCapture(workdir)
-        try:     # rc_context: plot_record_sections sets figure.dpi globally
-            with contextlib.redirect_stdout(io.StringIO()), matplotlib.rc_context():
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
                 p.run_process_chain()
         finally:
             plt.show = show

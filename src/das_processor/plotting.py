@@ -1568,8 +1568,9 @@ class PlottingMixin:
         Depending on ``exec_params`` it adds land-station traces
         (``plot_land_station``, from MiniSEED or an EIDA download) and/or stacks
         of cable traces (``plot_stack``) in side panels; ``plot_section_colour``
-        fills the section. Other keys read: ``station``, ``land_station``,
-        ``verbose`` (exec_params), ``figures_path``, ``MSEED_path``,
+        fills the section. Other keys read: ``station``, ``land_station`` (optional:
+        without it the time window starts window_in before the first P at the cable
+        station ``station``, and there is no land-station panel), ``verbose`` (exec_params), ``figures_path``, ``MSEED_path``,
         ``mseed_land_stations`` (path_params) and
         ``land_station_min_freq``/``land_station_max_freq`` (freq_params). The event
         entry in ``sources`` needs an ``earthquake`` dict (latitude, longitude, depth,
@@ -1614,15 +1615,23 @@ class PlottingMixin:
         if ep.get("verbose"):
             self._log_gmt_result(gmt_result)
 
-        plt.rcParams['figure.dpi'] = 1200
-
-        # Land station and source geometry
+        # Land station and source geometry. The land station is optional: without it (or
+        # without its coordinates) the window and the phase list come from the cable station.
         source_latitude = earthquake.get("latitude")
         source_longitude = earthquake.get("longitude")
         source_depth = earthquake.get("depth")
         land_station = ep.get("land_station")
-        station_lat = station_coordinates.get(land_station, {}).get("latitude")
-        station_lon = station_coordinates.get(land_station, {}).get("longitude")
+        if land_station is not None and land_station not in station_coordinates:
+            logger.warning(f"Land station {land_station} has no coordinates in station_coordinates.")
+            land_station = None
+        plot_land = bool(ep.get("plot_land_station"))
+        if plot_land and land_station is None:
+            logger.warning("plot_land_station is on but there is no land station "
+                           "(exec_params['land_station']): the land-station panel is skipped.")
+            plot_land = False
+        receiver = land_station if land_station is not None else cable_station
+        station_lat = station_coordinates.get(receiver, {}).get("latitude")
+        station_lon = station_coordinates.get(receiver, {}).get("longitude")
 
         # Bandpass of the cable data depends on distance, unless given
         if local:
@@ -1640,19 +1649,20 @@ class PlottingMixin:
         if ep.get("plot_stack"):
             figsize = (40, 8)
             gs = GridSpec(1, 5, width_ratios=[9, .7, .7, .7, .7])
-        elif ep.get("plot_land_station"):
+        elif plot_land:
             figsize = (40, 8)
             gs = GridSpec(1, 4, width_ratios=[9, .7, .7, .7])
         else:
             figsize = (30, 8)
             gs = GridSpec(1, 1)
-        fig = plt.figure(figsize=figsize)
-    
+        fig = plt.figure(figsize=figsize, dpi=1200)     # this figure only, not rcParams
+
         i91 = TauPyModel(model="iasp91")
         logger.info("Calculating travel times.")
         logger.info(f'source_depth: {source_depth}\n'
                      f'source latitude: {source_latitude}\n'
                      f'source longitude: {source_longitude}\n'
+                     f'receiver: {receiver}\n'
                      f'latitude: {station_lat}\n'
                      f'longitude: {station_lon}\n'
                      f'phase: {self._RECORD_PHASES}')
@@ -1696,7 +1706,7 @@ class PlottingMixin:
         ylim = None
         ylim_stack = None
 
-        if ep.get("plot_land_station"):
+        if plot_land:
             st_event = self._load_land_station(
             event, land_station, start_trim_time, end_trim_time)
             ylim = self._condition_land_station(st_event, fp)
@@ -1707,7 +1717,7 @@ class PlottingMixin:
             ax1, ax2, panel_names = self._draw_trace_panels(
                 fig, gs, st_event, date_format, time_delta, ylim, ylim_stack)
             filename += panel_names
-            if ylim_stack is not None and (ylim is None or not ep.get("plot_land_station")):
+            if ylim_stack is not None and (ylim is None or not plot_land):
                 ylim = ylim_stack
             self._label_phases_on_panel(ax2[0], arrivals_p, start_trim_time, time_delta, local, ylim)
 

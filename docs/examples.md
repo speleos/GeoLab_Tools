@@ -38,7 +38,7 @@ The event, as it would be in `sources.py` (the script builds the processor direc
 },
 ```
 
-with `channel_ranges` `"all"` (6000-7196, step 4) and `"three_sets"` (6000-6200, 6400-6600, 6800-7000, step 4), `offset_ranges` `"31-33 km"` (31000-33000, step 20), a reference station `SYN1` at the start of the cable (`station_coordinates`, and `exec_params["station"]` and `["land_station"]`) and a channel-coordinates file in `coords_path`.
+with `channel_ranges` `"all"` (6000-7196, step 4) and `"three_sets"` (6000-6200, 6400-6600, 6800-7000, step 4), `offset_ranges` `"31-33 km"` (31000-33000, step 20), a reference station `SYN1` at the start of the cable (`station_coordinates` and `exec_params["station"]`) and a channel-coordinates file in `coords_path`.
 
 Most examples start by decimating from 500 to 100 Hz:
 
@@ -211,7 +211,7 @@ The full record section from the MiniSEED stream (made from `dfdas` when there i
 
 ![plot_record_sections](images/examples/plot_record_sections.png)
 
-Files: `<figures_path>/<event>_record-section.pdf` and `.eps`. It needs `exec_params["station"]` (the cable's reference station) and `exec_params["land_station"]` in `station_coordinates`.
+Files: `<figures_path>/<event>_record-section.pdf` and `.eps`. It needs `exec_params["station"]` (the cable's reference station) in `station_coordinates`. `exec_params["land_station"]` is optional: when it is given, the time window starts `window_in` before the first P at the land station, otherwise at the cable station.
 
 With `exec_params["plot_land_station"]` the land station's three components are drawn beside the cable, and with `plot_stack` four stacks of cable traces. The land-station data come from the event's `MSEED_file` (in `MSEED_path`) or from `path_params["mseed_land_stations"]`, and are downloaded with `download_waveform_data` when neither has them:
 

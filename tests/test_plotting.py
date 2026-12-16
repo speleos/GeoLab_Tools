@@ -209,6 +209,7 @@ class PlotCase(unittest.TestCase):
                 pass
 
             def get_travel_times_geo(self, **kw):
+                rec.calls.append(Call("taup", (), kw))
                 lat = kw["receiver_latitude_in_deg"] or 0
                 base = 100 + 3 * abs(lat)
                 return [Arrival(n, base + d) for n, d in zip(["p", "P", "P", "sP", "s", "S", "PP", "SKS"],
@@ -403,6 +404,34 @@ class RecordSection(PlotCase):
         self.assertEqual([(c.args[0][-4:], c.kwargs["dpi"]) for c in files], [(".eps", 900), (".pdf", 300)])
         self.assertEqual(len(self.rec.named("plt.show")), 1)
         self.assertEqual(len(self.rec.named("plt.close")), 1)
+
+    def test_the_dpi_is_set_on_the_figure_not_in_rcparams(self):
+        self.processor().plot_record_sections(event="EV1")
+        self.assertEqual(self.rec.named("plt.figure")[0].kwargs["dpi"], 1200)
+        self.assertFalse([c for c in self.rec.calls if c.name.startswith("plt.rcParams")])
+
+    def test_the_land_station_is_optional(self):
+        """Without land_station (or its coordinates) the window comes from the cable station
+        and there is no land panel, even with plot_land_station on."""
+        for ep, receiver_lat, warning in ((dict(), 33.1, None),
+                                          (dict(land_station=None), 32.6, None),
+                                          (dict(land_station=None, plot_land_station=True), 32.6,
+                                           "the land-station panel is skipped"),
+                                          (dict(land_station="NOWHERE", plot_land_station=True), 32.6,
+                                           "Land station NOWHERE has no coordinates")):
+            with self.subTest(ep=ep):
+                self.rec.calls.clear()
+                p = self.processor(**ep)
+                if "land_station" in ep and ep["land_station"] is None:
+                    del p.exec_params["land_station"]
+                with LogCapture() as logs:
+                    p.plot_record_sections(event="EV1")
+                self.assertEqual(self.rec.named("taup")[0].kwargs["receiver_latitude_in_deg"], receiver_lat)
+                self.assertEqual(self.rec.named("GridSpec")[0].args, (1, 1))
+                self.assertEqual(self.rec.named("download"), [])
+                self.assertTrue(self.saved())
+                if warning:
+                    self.assertTrue(logs.has(warning, "WARNING"))
 
     def test_figure_layout_follows_the_panels(self):
         for ep, size, grid in ((dict(), (30, 8), (1, 1)), (dict(plot_land_station=True), (40, 8), (1, 4)),

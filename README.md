@@ -1027,6 +1027,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.34** (December 2026)
+
+- `plot_record_sections`: `exec_params["land_station"]` is optional. Without it, or without its coordinates, the time window starts `window_in` before the first P at the cable station (`exec_params["station"]`), and with `plot_land_station` on the land-station panel is skipped with a warning. The 1200 dpi is set on the record-section figure only: `plt.rcParams["figure.dpi"]` is no longer changed for every later figure.
+
 **0.4.33** (December 2026)
 
 - `cross_correlate`: `reference` is the fibre channel number of the reference channel, as in the `dfdas` column labels (its position along the cable, `reference × dx` metres), and is found among the loaded channels, the nearest one when it is not loaded. It was divided by `roi_step` and used as a column index, which was only right when the loaded channels started at channel 0. The `cross_correlation` template now gives `reference: 35000` (ROI channel 7000 × 5).
