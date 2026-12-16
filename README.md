@@ -1024,6 +1024,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.30** (December 2026)
+
+- `plot_seismic_enhanced`: the heatmap had time and distance swapped (the samples x channels array was drawn transposed against a distance x time extent); it now shows distance across and time down, like the other two panels.
+
 **0.4.29** (December 2026)
 
 - `plot_hilbert_envelope` and `plot_whale_envelope` draw the envelope without a colour bar (it is a ratio to the channel median).

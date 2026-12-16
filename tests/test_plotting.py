@@ -706,6 +706,15 @@ class SeismicSection(PlotCase):
         self.run_method("plot_seismic_enhanced", suffix="_w1")
         self.assertEqual(self.figure_files(), ["figs/Seismic_Plots/EV1_enhanced_section_w1.png"])
 
+    def test_enhanced_heatmap_has_time_down_and_distance_across(self):
+        self.run_method("plot_seismic_enhanced", channel_step=8, start_offset_km=0.0,
+                        end_offset_km=60.0, max_time_s=30.0)
+        call, = self.rec.named("AX2.imshow")
+        self.assertEqual(np.asarray(call.args[0]).shape, (3001, 75))  # samples to 30 s x every 8th of 600 channels
+        extent = call.kwargs["extent"]
+        self.assertEqual(extent[:2], [0.0, 59.2])                      # distance across
+        self.assertEqual(extent[2:], [30.0, 0.0])                      # time down
+
     def test_no_suffix_keeps_the_plain_names(self):
         self.run_method("plot_seismic_section")
         self.run_method("plot_seismic_enhanced")

@@ -1490,10 +1490,10 @@ class PlottingMixin:
         ax1.set_title("Wiggle Plot (AGC normalized)")
         ax1.grid(True, alpha=0.2)
 
-        # 2. Heatmap 2D
+        # 2. Heatmap 2D: samples down (rows), channels across (columns)
         ax2 = axes[1]
         extent = [offsets_km[0], offsets_km[-1], plot_time[-1], plot_time[0]]
-        im = ax2.imshow(sub_data.T, aspect='auto', extent=extent,
+        im = ax2.imshow(sub_data, aspect='auto', extent=extent,
                         cmap='seismic', interpolation='bilinear',
                         vmin=-1.5, vmax=1.5)
         ax2.set_ylabel("Time [s]")
