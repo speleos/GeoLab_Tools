@@ -1010,6 +1010,7 @@ src/das_processor/
 tests/                 unit tests (not installed with the package)
 docs/examples.md       an example of every process-chain operation, with figures
 docs/examples/         make_examples.py, which makes those figures from synthetic data
+TODO.md                open problems, and the examples that still need real data
 ```
 
 `das_processor.das_processor` re-exports the names that used to be defined there, so existing imports keep working. `import das_processor` loads each module on first use, so `das-processor init` works without obspy or matplotlib installed.
@@ -1026,6 +1027,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 ## Version history
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
+
+**0.4.37** (December 2026)
+
+- New [TODO.md](TODO.md): the open problems (terminal prompts in `download_waveform_data` and the land-station download fallback, the `reference` of the `cross_correlation` template) and the examples in docs/examples.md that still need real data (event map, land-station panel, `save_dfdas_file`, `download_waveform_data`).
 
 **0.4.36** (December 2026)
 
