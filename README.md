@@ -1028,6 +1028,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.38** (December 2026)
+
+- `fk_filter`: the wavenumbers use the distance between adjacent columns, `meta["dx"]` times the step between their channel numbers. It used `meta["dx"]` alone, the spacing of fibre channels, so with channels loaded every `roi_step × channel_step` (e.g. 20) apart the apparent velocities were that many times too low and `vmin` removed much faster waves than intended. Uneven steps are logged and their median is used. The f-k, envelope and whale-envelope examples were regenerated.
+
 **0.4.37** (December 2026)
 
 - New [TODO.md](TODO.md): the open problems (terminal prompts in `download_waveform_data` and the land-station download fallback, the `reference` of the `cross_correlation` template) and the examples in docs/examples.md that still need real data (event map, land-station panel, `save_dfdas_file`, `download_waveform_data`).

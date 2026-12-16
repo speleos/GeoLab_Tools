@@ -194,5 +194,46 @@ class BandPass(unittest.TestCase):
         self.assertLess(both[2], 0.05)
 
 
+class FKSpacing(unittest.TestCase):
+    """The f-k filter's trace spacing is dx times the step between the column numbers."""
+
+    @staticmethod
+    def kept(step, dx, velocity):
+        """A 15 Hz wave at ``velocity`` m/s on 100 traces 10 m apart, as channels ``step``
+        apart with a fibre channel spacing ``dx`` (step * dx = 10 m). Returns the share of
+        its amplitude that a 1400 m/s f-k filter keeps on the middle channel, and the logs."""
+        frame = das_frame(n_ch=100, n_s=4000, dt_s=0.01, dx=dx, first_channel=1000, step=step,
+                          amplitude=0.0)
+        t = np.arange(4000) / 100.0
+        for i, ch in enumerate(frame.columns):
+            tau = t - 20 - 10.0 * (i - 50) / velocity
+            frame[ch] = (np.exp(-(tau / 0.5) ** 2) * np.sin(2 * np.pi * 15 * tau)).astype("f4")
+        p = dp.DASProcessor.__new__(dp.DASProcessor)
+        p.__dict__.update(exec_params={}, event="EV", dfdas=frame, mseed_stream=None)
+        middle = frame.columns[50]
+        before = np.abs(frame[middle].to_numpy()).max()
+        with LogCapture() as logs:
+            p.fk_filter(vmin=1400, taper=0.1)
+        return np.abs(p.dfdas[middle].to_numpy()).max() / before, logs
+
+    def test_velocities_do_not_depend_on_the_channel_step(self):
+        for step, dx in ((1, 10.0), (20, 0.5), (5, 2.0)):
+            with self.subTest(step=step):
+                fast, logs = self.kept(step, dx, 4000)
+                slow, _ = self.kept(step, dx, 500)
+                self.assertGreater(fast, 0.5)           # the edge of the mask is smoothed (sigma)
+                self.assertLess(slow, 0.1)
+                self.assertTrue(logs.has("FK filter trace spacing: 10 m", "INFO"))
+
+    def test_uneven_steps_are_reported(self):
+        frame = das_frame(n_ch=4, n_s=100, dx=1.0, first_channel=0)
+        frame.columns = [0, 20, 40, 100]
+        p = dp.DASProcessor.__new__(dp.DASProcessor)
+        p.__dict__.update(dfdas=frame)
+        with LogCapture() as logs:
+            self.assertEqual(p._trace_spacing(), 20.0)
+        self.assertTrue(logs.has("not evenly spaced (steps 20 to 60)", "WARNING"))
+
+
 if __name__ == "__main__":
     unittest.main()

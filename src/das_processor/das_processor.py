@@ -2740,13 +2740,29 @@ class DASProcessor(PlottingMixin):
 
         return st
 
+    def _trace_spacing(self) -> float:
+        """Distance in metres between adjacent dfdas columns: ``meta["dx"]`` (the fibre
+        channel spacing) times the step between the column numbers. Uneven steps (e.g.
+        after a subset of several ranges) are logged and their median is used."""
+        dx = float(self.dfdas.meta['dx'])
+        columns = np.asarray(self.dfdas.columns, dtype=float)
+        if columns.size < 2:
+            return dx
+        steps = np.diff(columns)
+        step = float(np.median(np.abs(steps)))
+        if not np.allclose(np.abs(steps), step):
+            logger.warning(f"The channels are not evenly spaced (steps {np.abs(steps).min():g} to "
+                           f"{np.abs(steps).max():g}): the f-k filter assumes the median step, {step:g}.")
+        return dx * step
+
     def fk_filter(self, vmin=1400, vmax=None, sigma=(10, 10), taper=None,
                   dtype=np.float32):
         """
         Apparent-velocity (f-k) pass filter on self.dfdas, in place.
 
         Keeps energy with vmin <= |f/k| <= vmax (m/s); vmax=None means no upper
-        limit. sigma is the Gaussian smoothing of the mask edge in
+        limit. The wavenumber comes from the distance between adjacent columns,
+        ``meta["dx"]`` times the step between their channel numbers. sigma is the Gaussian smoothing of the mask edge in
         (frequency bins, wavenumber bins).
 
         taper: optional Tukey window applied to the data before the FFT to reduce
@@ -2769,7 +2785,8 @@ class DASProcessor(PlottingMixin):
         logger.info(f"Applying FK filter with vmin={vmin}, vmax={vmax}, taper={taper}.")
 
         dt = self.dfdas.meta['dt']
-        dx = self.dfdas.meta['dx']
+        dx = self._trace_spacing()          # between adjacent columns, not between fibre channels
+        logger.info(f"FK filter trace spacing: {dx:g} m.")
 
         # Copy only if the taper will modify the array in place
         data = self.dfdas.to_numpy().astype(dtype, copy=taper is not None)

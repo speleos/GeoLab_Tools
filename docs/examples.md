@@ -402,7 +402,7 @@ The envelope of every channel (the amplitude of the analytic signal), divided by
 
 ![plot_hilbert_envelope](images/examples/plot_hilbert_envelope.png)
 
-The P, S and T phases stand out after the slow wave has been removed. Their envelopes are up to 50 times the channel median, so this example uses a wider colour range than the default 0.7-2, which suits weaker signals such as whale calls. The grey patches near 33-36 km are what is left of the slow wave where the filter's edge leaks. File: `<figures_path>/Envelopes/env_<event>.png` and `.pdf`.
+The P, S and T phases stand out after the slow wave has been removed. Their envelopes are up to 50 times the channel median, so this example uses a wider colour range than the default 0.7-2, which suits weaker signals such as whale calls. The grey patches rising from 5 s at 31 km to 25 s at 36.5 km are what is left of the slow wave: with 20.4 m between traces it is spatially aliased above about 7 Hz (300 m/s / (2 × 20.4 m)), and its aliased energy has a high apparent velocity, which the filter keeps. File: `<figures_path>/Envelopes/env_<event>.png` and `.pdf`.
 
 ### `detect_whales`
 
@@ -450,7 +450,7 @@ The envelope beside the spectrogram of the detection channel, with the detection
 
 ![plot_whale_envelope](images/examples/plot_whale_envelope.png)
 
-The detections are made on the decimated data; the band-pass and the f-k filter then prepare the envelope. Each call is a dark patch at 34.5 km, where the whale is closest to the cable. The f-k filter keeps the apex of the hyperbola and removes its slower flanks. The red lines mark the start of each call, so they sit at the lower edge of the patches. File: `<figures_path>/Envelopes/env_whales_<event>.png` and `.pdf`.
+The detections are made on the decimated data; the band-pass and the f-k filter then prepare the envelope. Each call is a dark patch at 34.5 km, where the whale is closest to the cable. The f-k filter keeps the whole hyperbola: the whale is 600 m off the cable, so its call crosses the channels shown at more than 1500 m/s. The red lines mark the start of each call, so they sit at the lower edge of the patches. File: `<figures_path>/Envelopes/env_whales_<event>.png` and `.pdf`.
 
 ## Output files
 
