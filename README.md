@@ -1024,6 +1024,10 @@ The tests need numpy, scipy, pandas, matplotlib and sympy, but not obspy or h5py
 
 The version comes from the git tag (`git describe`); `das_processor.__version__` shows it.
 
+**0.4.31** (December 2026)
+
+- `plot_seismic_2d` and `plot_seismic_zoom` had the same swapped image as `plot_seismic_enhanced` (fixed in 0.4.30): they now show distance across and time down. The stacked trace of `plot_seismic_zoom` has time down too, like the image beside it.
+
 **0.4.30** (December 2026)
 
 - `plot_seismic_enhanced`: the heatmap had time and distance swapped (the samples x channels array was drawn transposed against a distance x time extent); it now shows distance across and time down, like the other two panels.

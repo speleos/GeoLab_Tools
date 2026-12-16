@@ -1175,7 +1175,7 @@ class PlottingMixin:
 
         fig, ax = plt.subplots(figsize=(14, 8))
         extent = [offsets_km[0], offsets_km[-1], plot_time[-1], plot_time[0]]
-        im = ax.imshow(sub_data.T, aspect='auto', extent=extent,
+        im = ax.imshow(sub_data, aspect='auto', extent=extent,     # samples down, channels across
                        cmap='seismic', interpolation='bilinear', vmin=-1.5, vmax=1.5)
 
         ref_station = station or (list(self.station_coordinates.keys())[0] if self.station_coordinates else None)
@@ -1263,7 +1263,7 @@ class PlottingMixin:
 
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 6))
         extent = [offsets_km[0], offsets_km[-1], plot_time[-1], plot_time[0]]
-        ax1.imshow(sub_data.T, aspect='auto', extent=extent,
+        ax1.imshow(sub_data, aspect='auto', extent=extent,         # samples down, channels across
                          cmap='seismic', interpolation='bilinear', vmin=-1.5, vmax=1.5)
         ax1.set_xlabel("Offset [km]", fontsize=12)
         ax1.set_ylabel("Time [s]", fontsize=12)
@@ -1276,6 +1276,7 @@ class PlottingMixin:
         ax2.set_ylabel("Time [s]", fontsize=12)
         ax2.set_title("Stacked Trace", fontsize=14)
         ax2.grid(True, linestyle=':', alpha=0.3)
+        ax2.set_ylim(plot_time[-1], plot_time[0])      # time down, as in the image
         
         # Linee teoriche
         window_start_utc = UTCDateTime(self.dfdas.meta['time'])

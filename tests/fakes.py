@@ -165,7 +165,7 @@ class Recorder:
 
 class Rec:
     """Records every method call made on it (and on what it returns)."""
-    PROPS = {"patch", "xaxis", "yaxis", "rcParams"}
+    PROPS = {"patch", "xaxis", "yaxis", "rcParams", "ax"}
 
     def __init__(self, name: str, recorder: Recorder):
         self._n, self._r, self._c, self._p = name, recorder, {}, {}
@@ -219,6 +219,8 @@ class RecPlt(Rec):
         self._r.calls.append(Call("plt.subplots", args, kwargs))
         if args and args[0] == 3:
             return self.fig, [Rec("AX1", self._r), Rec("AX2", self._r), Rec("AX3", self._r)]
+        if args[:2] == (1, 2):
+            return self.fig, [Rec("AX1", self._r), Rec("AX2", self._r)]
         return self.fig, Rec("AX", self._r)
 
 
